@@ -111,8 +111,8 @@
     \Score
     barNumberVisibility = #first-bar-number-invisible-save-broken-bars
     
-    \override StaffGrouper.staff-staff-spacing.basic-distance = #10
-    \override StaffGrouper.staff-staff-spacing.padding = #2
+    \override StaffGrouper.staff-staff-spacing.basic-distance = #9
+    \override StaffGrouper.staff-staff-spacing.padding = #3
     
     \override Stem.length-fraction = #1
     \override Stem.thickness = #1.5
@@ -131,8 +131,15 @@
 
   \context {
     \Voice
-    \override Fingering.font-size = #-6
+    \override Fingering.font-encoding = #'latin1
+    \override Fingering.font-family = #'sans
+    \override Fingering.font-size = #-4
     \override Fingering.font-series = #'medium
+    
+    % Position closely above individual noteheads
+    \override Fingering.add-stem-support = ##t
+    \override Fingering.skyline-horizontal-threshold = #0.1
+    \override Fingering.staff-padding = #'()
   }
 
   \context {
@@ -166,4 +173,4 @@ C = \sectionLabel \markup { \box "C" }
 D = \sectionLabel \markup { \box "D" }
 E = \sectionLabel \markup { \box "E" }
 
-var = _\markup { "*" }
+callout = _\markup { \arrow-head #Y #UP ##t }

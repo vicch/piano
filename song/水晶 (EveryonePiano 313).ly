@@ -28,6 +28,25 @@ AmII  = { a,8 e8  c'2 }
 
 \score {
   \new PianoStaff <<
+    \chords {
+      c2. | g2. | a2.:m | e2.:m |
+      f2. | c2. | g2.   | c2.   |
+      
+      c2. | e2.:m | f2. | g2. |
+      f2. | c2.   | d2. | g2. |
+      c2. | e2.:m | f2. | g2. |
+      f2. | c2.   | g2. | c2. |
+      
+      f2.   | g2.   | e2.:m | a2.:m |
+      d2.:m | g2.   | c2.   | e2.:m |
+      f2.   | g2.   | e2.:m | a2.:m |
+      f2.   | d2.:m | d2.   | g2.   |
+      
+      c2. | e2.:m | f2.   | g2. |
+      f2. | c2.   | d2.   | g2. |
+      c2. | e2.:m | e2.:m | c2. |
+      f2. | g2.   | c2.   | c2. | c2. |
+    }
     \new Staff {
       \tempo 4 = 96
       \clef treble
@@ -60,8 +79,8 @@ AmII  = { a,8 e8  c'2 }
       \key c \major
       \time 3/4
       
-      \CI | \var \GII | \AmI | \EmI |
-      \FI | \CI       | \GI  | \CI  |
+      \CI | \callout \GII | \AmI | \EmI |
+      \FI | \CI           | \GI  | \CI  |
       
       \CI  | \EmI | \FI   | \GI   |
       \FI  | \CI  | \DI   | \GI   |
@@ -77,25 +96,6 @@ AmII  = { a,8 e8  c'2 }
       \FI | \CI  | \DI  | \GI |
       \CI | \EmI | \EmI | \CI |
       \FI | \GI  | \CII | \CI | <c g c'>2. |
-    }
-    \chords {
-      c2. | g2. | a2.:m | e2.:m |
-      f2. | c2. | g2.   | c2.   |
-      
-      c2. | e2.:m | f2. | g2. |
-      f2. | c2.   | d2. | g2. |
-      c2. | e2.:m | f2. | g2. |
-      f2. | c2.   | g2. | c2. |
-      
-      f2.   | g2.   | e2.:m | a2.:m |
-      d2.:m | g2.   | c2.   | e2.:m |
-      f2.   | g2.   | e2.:m | a2.:m |
-      f2.   | d2.:m | d2.   | g2.   |
-      
-      c2. | e2.:m | f2.   | g2. |
-      f2. | c2.   | d2.   | g2. |
-      c2. | e2.:m | e2.:m | c2. |
-      f2. | g2.   | c2.   | c2. | c2. |
     }
   >>
   \layout {}

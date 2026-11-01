@@ -7,8 +7,6 @@
 
 \include "../template/base.ly"
 
-\markup \vspace #1.5
-
 \score {
   \new PianoStaff <<
     \chords {
