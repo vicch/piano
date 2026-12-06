@@ -42,6 +42,11 @@ def _resolve_command(backend: str) -> list[str]:
                 "opencv-python==4.9.0.80",
                 "--with",
                 "numpy<2",
+                # TF 2.22 crashes with an access violation (0xC0000005) during
+                # tf.saved_model.load in homr's segmentation step on Windows;
+                # 2.21.0 is the last verified-working version.
+                "--with",
+                "tensorflow==2.21.0",
                 "--with",
                 "albumentations",
                 "--with",

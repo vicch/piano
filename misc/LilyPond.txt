@@ -1,0 +1,93 @@
+https://lilypond.org/doc/v2.24/Documentation/notation/index
+https://lilypond.org/doc/v2.24/Documentation/learning/index_toc
+
+% comment
+
+Staffs
+	\new PianoStaff << ... >>
+	\new Staff { ... }
+	\time
+
+Key signature
+	\key <pitch> <mode>
+		<mode>	\major|minor
+
+Bars
+	Single		| (auto added)
+	Double		\bar "||"
+	Ending		\bar "|."
+	Invisible \bar ""
+
+Octaves
+	C2	x,
+	C3	x
+	C4	x'
+	C5	x''
+	Ottava \ottava #<n>
+
+Tempo and expression
+	\tempo "..."
+
+Clef
+	\clef treble|bass
+	\clef "treble_8"
+	\clef "treble^8"
+	\clef bass
+
+Dynamics
+	\p \f
+	\> ... \!
+	\< ... \!
+
+Durations
+	Normal	x<duration>.
+	Tuplet	\tuplet 3/2 { ... }
+
+Accidentals
+	Sharp					xis
+	Double sharp	xis
+	Flat					xes
+	Double flat		xeses
+
+Groups
+	Chord					<x ... x>
+	Arpeggio			<x ... x>\arpeggio
+	Simultaneous	<<x ... x>>
+
+Articulations (x[direction][articulation])
+	Directions
+		Default		-
+		Force up	^
+		Force down	_
+	Articulations
+		Fingering	x^[1-5]
+		Staccato	  x-.
+		Staccatissimo x-!
+		Tenuto		x--
+		Fermata     x\fermata
+	Dynamics
+		\ff|mf|p|pp
+		Crescendo		x\< ... x\!
+		Decrescendo	x\> ... x\!
+
+Rests
+	Normal			r<duration>
+	Invisible		s
+
+Partials
+	\partial <duration> x ...
+
+Beams
+	Manual grouping	x[ ... x]
+	Manual up			    x^[ ... x]
+	Manual down			  x_[ ... x]
+	\autoBeamOn
+	\autoBeamOff
+
+Relationships
+	Tie			x~ x
+	Slur		x( ... x)
+
+Paragraph
+	\break
+	\pageBreak

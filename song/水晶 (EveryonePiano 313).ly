@@ -48,7 +48,6 @@ AmII  = { a,8 e8  c'2 }
       f2. | g2.   | c2.   | c2. | c2. |
     }
     \new Staff {
-      \tempo 4 = 96
       \clef treble
       \key c \major
       \time 3/4
