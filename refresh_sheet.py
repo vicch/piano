@@ -22,7 +22,9 @@ def refresh():
     root = os.getcwd()
 
     for path, dirs, files in os.walk(root):
-        dirs[:] = [d for d in dirs if not d.startswith('.') and d in INCLUDE_DIRS]  # Skip dirs starting with "."
+        # Apply the whitelist only to top-level dirs; sheets may live in nested per-piece subdirs
+        allowed_dirs = INCLUDE_DIRS if path == root else dirs
+        dirs[:] = [d for d in allowed_dirs if not d.startswith('.')]  # Skip dirs starting with "."
         for file in files:
             if file.endswith('.ly'):
                 name = os.path.splitext(file)[0]

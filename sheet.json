@@ -1,1 +1,26 @@
-{}
+{
+  "music": [
+    {
+      "name": "Brahms' Lullaby (EveryonePiano 544)",
+      "dir": "music/Brahms' Lullaby"
+    },
+    {
+      "name": "Minuet (A First Book of Classical Music)",
+      "dir": "music/Minuet"
+    },
+    {
+      "name": "空から降ってきた少女 (EveryonePiano 1596)",
+      "dir": "music/空から降ってきた少女"
+    },
+    {
+      "name": "空から降ってきた少女 (钢琴故事 - 久石让经典钢琴作品全集)",
+      "dir": "music/空から降ってきた少女"
+    }
+  ],
+  "song": [
+    {
+      "name": "水晶 (EveryonePiano 313)",
+      "dir": "song/水晶"
+    }
+  ]
+}
