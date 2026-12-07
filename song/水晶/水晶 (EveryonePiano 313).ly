@@ -5,7 +5,7 @@
 #(define source     "EveryonePiano 313")
 #(define total-page 3)
 
-\include "../template/base.ly"
+\include "../../template/base.ly"
 
 CI   = { c8  g8  c'8 e'8 g'4 }
 CII  = { c8  g8  c'8 d'8 e'4 }

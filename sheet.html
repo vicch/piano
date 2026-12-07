@@ -392,9 +392,9 @@
                 for (const [category, sheets] of Object.entries(data)) {
                     sheets.forEach(sheet => {
                         allSheets.push({
-                            name: sheet,
+                            name: sheet.name,
                             category: category,
-                            url: `${category}/${sheet}.pdf`
+                            url: `${sheet.dir}/${sheet.name}.pdf`
                         });
                     });
                 }
@@ -423,8 +423,8 @@
                         <div class="category-content">
                             <div class="sheet-list">
                                 ${sheets.map(sheet => `
-                                    <a href="${category}/${sheet}.pdf" class="sheet-link" target="_blank">
-                                        ${sheet}
+                                    <a href="${sheet.dir}/${sheet.name}.pdf" class="sheet-link" target="_blank">
+                                        ${sheet.name}
                                     </a>
                                 `).join('')}
                             </div>

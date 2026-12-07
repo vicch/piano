@@ -1,11 +1,11 @@
 \version "2.24.3"
 
-#(define title      "Castle in the Sky")
-#(define title-font "")
+#(define title      "空から降ってきた少女")
+#(define title-font "Zen Antique")
 #(define source     "EveryonePiano 1596")
 #(define total-page 2)
 
-\include "../template/base.ly"
+\include "../../template/base.ly"
 
 C     = { c8  e8  g2.  }
 Dm    = { d8  f8  a2.  }

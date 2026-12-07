@@ -5,26 +5,39 @@ and execute LilyPond command to re-generate them.
 import os
 import subprocess
 import json
+import sys
 from collections import defaultdict
+
+# Support non-ASCII sheet names in console output (e.g. Japanese)
+sys.stdout.reconfigure(encoding='utf-8')
 
 LILYPOND_PATH = 'D:/Programs/lilypond-2.24.3/bin/lilypond.exe'
 
-EXCLUDE_DIRS = ['archive', 'music2ly', 'piano', 'snippet', 'template']
+INCLUDE_DIRS = ['music', 'song']
 
 SHEET_JSON = 'sheet.json'
 
 def refresh():
     sheets = defaultdict(list)
+    root = os.getcwd()
 
-    for path, dirs, files in os.walk(os.getcwd()):
-        dirs[:] = [d for d in dirs if not d.startswith('.') and d not in EXCLUDE_DIRS]  # Skip dirs starting with "."
+    for path, dirs, files in os.walk(root):
+        dirs[:] = [d for d in dirs if not d.startswith('.') and d in INCLUDE_DIRS]  # Skip dirs starting with "."
         for file in files:
             if file.endswith('.ly'):
                 name = os.path.splitext(file)[0]
                 refresh_sheet(path, name)
 
-                category = os.path.basename(path)
-                sheets[category].append(name)
+                # Sheets may be nested in per-piece subdirectories (e.g. "music/<piece>/<sheet>.ly")
+                sheet_dir = os.path.relpath(path, root).replace(os.sep, '/')
+                category = sheet_dir.split('/')[0]
+                sheets[category].append({
+                    'name': name,
+                    'dir': sheet_dir,
+                })
+
+    for category in sheets:
+        sheets[category].sort(key=lambda sheet: (sheet['dir'], sheet['name']))
 
     # Export the collected map to sheet.json
     with open(SHEET_JSON, 'w', encoding='utf-8') as f:

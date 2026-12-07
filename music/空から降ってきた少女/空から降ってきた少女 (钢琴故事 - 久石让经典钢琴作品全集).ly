@@ -1,11 +1,11 @@
 \version "2.24.3"
 
-#(define title      "Innocent")
-#(define title-font "")
+#(define title      "空から降ってきた少女")
+#(define title-font "Zen Antique")
 #(define source     "钢琴故事 - 久石让经典钢琴作品全集")
 #(define total-page 3)
 
-\include "../template/base.ly"
+\include "../../template/base.ly"
 
 \score {
   \new PianoStaff \with {
