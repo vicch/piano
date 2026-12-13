@@ -4,7 +4,7 @@
 #(define title      "Greensleeves")
 #(define title-font "")
 #(define source     "100 首让人安静的流行钢琴曲")
-#(define total-page 1)
+#(define total-page 3)
 
 \include "../../template/base.ly"
 
@@ -107,12 +107,12 @@
       f,8 c8 f8 a8 f8 c8   | e8 gs8 b8 d'8 b8 gs8 | a,8 e8 a8 c'8 a8 e8  | a,8 e8 a8 c'8 e'8 a'8 |
 
       % A' — Measures 33–40
-      R2. \clef treble | a'8^([ e''8 c''8 e''8 c''8 e''8]) | a'8^([ e''8 c''8 e''8 c''8 e''8]) | g'8^([ d''8 b'8 d''8 b'8 d''8]) |
-      g'8^([ d''8 b'8 d''8 b'8 d''8]) | f'8_([ c''8 a'8 c''8 a'8 c''8]) | e'8_([ b'8 gs'8 b'8 gs'8 b'8]) | a8_([ e'8 a'8 c''8 a'8 e'8]) \clef bass |
+      R2. \clef treble | a'8 e''8 c''8 e''8 c''8 e''8 | a'8 e''8 c''8 e''8 c''8 e''8 | g'8 d''8 b'8 d''8 b'8 d''8 |
+      g'8 d''8 b'8 d''8 b'8 d''8 | f'8 c''8 a'8 c''8 a'8 c''8 | e'8 b'8 gs'8 b'8 gs'8 b'8 | a8 e'8 a'8 c''8 a'8 e'8 \clef bass |
 
       % B' and ending — Measures 41–49
-      c'8^([ a8 e8 c8 a,8 e,8]) | c8^([ g8 c'8 e'8 c'8 g8]) | c8^([ g8 c'8 e'8 c'8 g8]) | g,8^([ d8 g8 b8 g8 d8]) |
-      g,8^([ d8 g8 b8 g8 d8])   | <e a c'>2.\arpeggio        | <e gs b>2.\arpeggio       | a,8^([ e8 a8 c'8 e'8 a'8] | a2.) |
+      c'8 a8 e8 c8 a,8 e,8 | c8 g8 c'8 e'8 c'8 g8 | c8 g8 c'8 e'8 c'8 g8 | g,8 d8 g8 b8 g8 d8 |
+      g,8 d8 g8 b8 g8 d8   | <e a c'>2.\arpeggio        | <e gs b>2.\arpeggio       | a,8^([ e8 a8 c'8 e'8 a'8] | a2.) |
     }
   >>
   \layout {}
