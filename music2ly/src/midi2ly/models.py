@@ -11,6 +11,23 @@ from music2ly.models import (
 )
 
 
+def find_input_midi_files(directory: Path) -> list[Path]:
+    """MIDI input discovery for a project directory.
+
+    Like find_midi_files, but when several MIDIs are present it skips the
+    LilyPond-produced MIDI export (stem equal to the directory name, written
+    when compiling <title>.ly), so re-running the pipeline on a finished
+    project still finds the original input instead of raising the
+    one-MIDI-per-project ambiguity error.
+    """
+    midis = find_midi_files(directory)
+    if len(midis) > 1:
+        inputs = [m for m in midis if m.stem != directory.name]
+        if inputs:
+            return inputs
+    return midis
+
+
 @dataclass
 class MidiPaths:
     """Artifact layout for the midi2ly pipeline under a target directory (e.g. output/<title>/).
@@ -55,7 +72,7 @@ class MidiPaths:
         if target_path.is_dir():
             work_dir = target_path.resolve()
             song_title = title or target_path.name
-            midis = find_midi_files(work_dir)
+            midis = find_input_midi_files(work_dir)
             _reject_multiple_midis(midis, work_dir)
             return work_dir, song_title, (midis[0] if midis else None)
 
@@ -66,7 +83,7 @@ class MidiPaths:
             # If the file is already in output_root/<basename>, use that as work_dir
             if target_path.parent.name == basename or target_path.parent == (output_root / basename).resolve():
                 work_dir = target_path.parent.resolve()
-                midis = find_midi_files(work_dir)
+                midis = find_input_midi_files(work_dir)
                 _reject_multiple_midis(midis, work_dir)
                 return work_dir, song_title, (midis[0] if midis else target_path.resolve())
             work_dir = (output_root / basename).resolve()
@@ -81,7 +98,7 @@ class MidiPaths:
             sub_dir = (output_root / str(target)).resolve()
 
         sub_dir.mkdir(parents=True, exist_ok=True)
-        midis = find_midi_files(sub_dir)
+        midis = find_input_midi_files(sub_dir)
         _reject_multiple_midis(midis, sub_dir)
         return sub_dir, song_title, (midis[0] if midis else None)
 

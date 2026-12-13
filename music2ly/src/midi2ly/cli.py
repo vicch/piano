@@ -43,6 +43,22 @@ def build_parser() -> argparse.ArgumentParser:
         help="Target seconds per MusicXML chunk (default: 20)",
     )
     parser.add_argument(
+        "--midi-ops",
+        type=Path,
+        default=None,
+        help="MuseScore MIDI import operations file passed via -M (default: generated "
+        "from --midi-measures-2x-less; env MSCORE_MIDI_OPS overrides)",
+    )
+    parser.add_argument(
+        "--midi-measures-2x-less",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Treat MuseScore's detected beat as half its value (eighth notes instead "
+        "of quarter notes, halved tempo) when structuring MIDI; fixes transcription "
+        "MIDIs whose detected beat is the fastest pulse. Disable for MIDI whose "
+        "detected beat is already the notated beat (default: on)",
+    )
+    parser.add_argument(
         "--steps",
         type=parse_steps,
         default={"all"},
@@ -69,6 +85,8 @@ def main(argv: list[str] | None = None) -> int:
     config = Config.load(
         env_file=args.env_file,
         chunk_seconds=args.chunk_seconds,
+        midi_ops_file=args.midi_ops,
+        midi_measures_2x_less=args.midi_measures_2x_less,
     )
 
     paths, title = MidiPaths.from_target(args.target, title=args.title)

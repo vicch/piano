@@ -3,9 +3,9 @@ import music21
 import pytest
 
 from midi2ly.cli import build_parser, main
-from midi2ly.models import MidiPaths
+from midi2ly.models import MidiPaths, find_input_midi_files
 from midi2ly.pipeline import run_pipeline
-from midi2ly.structure import StructureResult
+from midi2ly.structure import StructureResult, _mscore_command, resolve_midi_ops_file
 from music2ly.config import Config
 
 
@@ -27,10 +27,14 @@ def _create_sample_parts(note_t: str, note_b: str, measure_count: int = 4):
     return p1, p2
 
 
-def _mock_structure_factory(calls: list | None = None):
-    def mock_midi_to_musicxml(midi_path, musicxml_path, *, mscore_bin=None, timeout=120.0):
+def _mock_structure_factory(calls: list | None = None, ops_files: list | None = None):
+    def mock_midi_to_musicxml(
+        midi_path, musicxml_path, *, mscore_bin=None, timeout=120.0, midi_ops_file=None
+    ):
         if calls is not None:
             calls.append(Path(midi_path).name)
+        if ops_files is not None:
+            ops_files.append(midi_ops_file)
         p1, p2 = _create_sample_parts("C5", "C3", measure_count=4)
         score = music21.stream.Score()
         score.append(p1)
@@ -60,6 +64,8 @@ def test_cli_parser_defaults():
     assert args.title is None
     assert args.chunk_seconds == 20.0
     assert args.steps == {"all"}
+    assert args.midi_ops is None
+    assert args.midi_measures_2x_less is True
 
 
 def test_cli_parser_custom_options():
@@ -70,12 +76,16 @@ def test_cli_parser_custom_options():
         "--chunk-seconds", "15",
         "--steps", "musicxml",
         "--resume",
+        "--midi-ops", "ops.xml",
+        "--no-midi-measures-2x-less",
     ])
     assert args.target == "path/to/dir"
     assert args.title == "Custom Title"
     assert args.chunk_seconds == 15.0
     assert args.steps == {"musicxml"}
     assert args.resume is True
+    assert args.midi_ops == Path("ops.xml")
+    assert args.midi_measures_2x_less is False
 
 
 def test_cli_parser_rejects_unknown_steps():
@@ -181,3 +191,88 @@ def test_main_cli(tmp_path, monkeypatch):
     exit_code = main(["CliSong"])
     assert exit_code == 0
     assert (work_dir / "CliSong.ly").exists()
+
+
+def test_resolve_midi_ops_file_generated_by_default(tmp_path, monkeypatch):
+    monkeypatch.setattr("midi2ly.structure._MIDI_OPS_DIR", tmp_path / "ops")
+    ops = resolve_midi_ops_file()
+    assert ops is not None and ops.exists()
+    text = ops.read_text(encoding="utf-8")
+    assert "<MeasureCount2xLess>true</MeasureCount2xLess>" in text
+
+    assert resolve_midi_ops_file(measures_2x_less=False) is None
+
+
+def test_resolve_midi_ops_file_explicit_wins(tmp_path):
+    ops_file = tmp_path / "custom.xml"
+    ops_file.write_text("<MidiOptions></MidiOptions>", encoding="utf-8")
+    assert resolve_midi_ops_file(ops_file, measures_2x_less=False) == ops_file
+
+    with pytest.raises(FileNotFoundError):
+        resolve_midi_ops_file(tmp_path / "missing.xml")
+
+
+def test_mscore_command_includes_ops_flag(tmp_path):
+    midi = tmp_path / "in.mid"
+    out = tmp_path / "out.musicxml"
+    ops = tmp_path / "ops.xml"
+
+    without = _mscore_command(Path("mscore"), out, midi, None)
+    assert without == ["mscore", "-o", str(out), str(midi)]
+
+    with_ops = _mscore_command(Path("mscore"), out, midi, ops)
+    assert with_ops == ["mscore", "-M", str(ops), "-o", str(out), str(midi)]
+
+
+def test_run_pipeline_passes_midi_ops_file(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    work_dir = tmp_path / "output" / "OpsSong"
+    work_dir.mkdir(parents=True)
+    (work_dir / "OpsSong.mid").write_text("fake midi")
+
+    ops_files: list = []
+    monkeypatch.setattr(
+        "midi2ly.pipeline.midi_to_musicxml",
+        _mock_structure_factory(ops_files=ops_files),
+    )
+    monkeypatch.setattr("midi2ly.pipeline.translate_all_chunks", _mock_translate_all_chunks)
+
+    paths, title = MidiPaths.from_target("OpsSong")
+    config = Config.load(chunk_seconds=20.0)
+    run_pipeline(paths, config, title=title)
+
+    assert len(ops_files) == 1
+    assert ops_files[0] is not None
+    assert Path(ops_files[0]).exists()
+
+    # Disabled: no ops file is generated, MuseScore runs with defaults
+    ops_files.clear()
+    config_off = Config.load(chunk_seconds=20.0, midi_measures_2x_less=False)
+    (work_dir / "structured.musicxml").unlink()
+    run_pipeline(paths, config_off, title=title)
+    assert ops_files == [None]
+
+
+def test_find_input_midi_files_skips_derived_midi(tmp_path):
+    work_dir = tmp_path / "My Song"
+    work_dir.mkdir()
+    (work_dir / "transcription.mid").write_text("input")
+    (work_dir / "My Song.mid").write_text("lilypond export")
+
+    assert find_input_midi_files(work_dir) == [work_dir / "transcription.mid"]
+
+    # Without a real input the derived MIDI is still returned
+    (work_dir / "transcription.mid").unlink()
+    assert find_input_midi_files(work_dir) == [work_dir / "My Song.mid"]
+
+
+def test_config_load_midi_ops_env(monkeypatch):
+    monkeypatch.setenv("MSCORE_MIDI_OPS", "custom_ops.xml")
+    config = Config.load()
+    assert config.midi_ops_file == Path("custom_ops.xml")
+    assert config.midi_measures_2x_less is True
+
+    monkeypatch.setenv("MSCORE_MIDI_OPS", "")
+    config = Config.load(midi_measures_2x_less=False)
+    assert config.midi_ops_file is None
+    assert config.midi_measures_2x_less is False

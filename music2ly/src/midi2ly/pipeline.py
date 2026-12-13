@@ -10,8 +10,8 @@ from music2ly.lilypond import _derive_sequence, translate_all_chunks
 from music2ly.models import ChunkInfo
 from music2ly.musicxml import chunk_musicxml
 
-from midi2ly.models import MIDI_EXTENSIONS, MidiPaths, find_midi_files
-from midi2ly.structure import midi_to_musicxml
+from midi2ly.models import MIDI_EXTENSIONS, MidiPaths, find_input_midi_files
+from midi2ly.structure import midi_to_musicxml, resolve_midi_ops_file
 
 ALL_STEPS = ("musicxml", "lilypond")
 
@@ -58,7 +58,7 @@ def run_pipeline(
     # it when not pinned so a re-run picks up a freshly dropped file.
     source_midi = paths.source_midi
     if source_midi is None or not source_midi.exists():
-        midis = find_midi_files(paths.work_dir)
+        midis = find_input_midi_files(paths.work_dir)
         if len(midis) > 1:
             names = ", ".join(m.name for m in midis)
             raise ValueError(
@@ -95,6 +95,10 @@ def run_pipeline(
                 source_midi,
                 paths.musicxml_path,
                 mscore_bin=config.mscore_bin,
+                midi_ops_file=resolve_midi_ops_file(
+                    config.midi_ops_file,
+                    measures_2x_less=config.midi_measures_2x_less,
+                ),
             )
             chunks = chunk_musicxml(
                 result.treble,

@@ -13,6 +13,8 @@ DEFAULT_CHUNK_SECONDS = 20
 class Config:
     chunk_seconds: float = DEFAULT_CHUNK_SECONDS
     mscore_bin: str | None = None
+    midi_ops_file: Path | None = None
+    midi_measures_2x_less: bool = True
 
     @classmethod
     def load(
@@ -21,6 +23,8 @@ class Config:
         env_file: Path | None = None,
         chunk_seconds: float = DEFAULT_CHUNK_SECONDS,
         mscore_bin: str | None = None,
+        midi_ops_file: Path | str | None = None,
+        midi_measures_2x_less: bool = True,
         **_ignored_kwargs,
     ) -> Config:
         if env_file and env_file.exists():
@@ -29,10 +33,13 @@ class Config:
             load_dotenv()
 
         mscore = mscore_bin or os.environ.get("MSCORE_BIN", "").strip() or None
+        ops = midi_ops_file or os.environ.get("MSCORE_MIDI_OPS", "").strip() or None
 
         return cls(
             chunk_seconds=chunk_seconds,
             mscore_bin=mscore,
+            midi_ops_file=Path(ops) if ops else None,
+            midi_measures_2x_less=midi_measures_2x_less,
         )
 
 

@@ -107,9 +107,13 @@ Options:
 
 - `--title`, `-t` — Song title override (default: directory or MIDI file name).
 - `--chunk-seconds 20` — Target chunk duration in seconds (default: 20).
+- `--midi-measures-2x-less` / `--no-midi-measures-2x-less` — Treat MuseScore's detected beat as half its value when structuring MIDI (eighth notes instead of quarter notes; note values and tempo are halved). On by default: transcription MIDIs make MuseScore's beat detection lock onto the fastest pulse, so a waltz would import at 173 bpm with quarter-note arpeggios spread over two measures instead of ~86 bpm with one eighth-note arpeggio per measure. The setting only affects MuseScore's human-performance path; cleanly quantized MIDI is structured exactly as before. Disable it for a MIDI whose detected beat is already the notated beat.
+- `--midi-ops PATH` — MuseScore MIDI import operations file passed via `-M` (all MIDI import options: quantization, tuplets, voices, ...). Default: a generated file from `--midi-measures-2x-less`; `MSCORE_MIDI_OPS` in `.env` overrides.
 - `--steps` — Comma-separated steps (`musicxml,lilypond` or `all`).
 - `--resume` — Skip steps whose artifacts already exist.
 - `--env-file PATH` — path to custom `.env` file.
+
+Re-runs skip the LilyPond-produced MIDI export (`<title>.mid`, stem equal to the project directory) when looking for the input MIDI, so a finished project can be converted again after dropping a fresh `transcription.mid`.
 
 ### image2ly
 

@@ -14,6 +14,7 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -23,6 +24,8 @@ DEFAULT_MSCORE_PATHS = (
     "/Applications/MuseScore 4.app/Contents/MacOS/mscore",
     "/Applications/MuseScore 3.app/Contents/MacOS/mscore",
 )
+
+_MIDI_OPS_DIR = Path(tempfile.gettempdir()) / "midi2ly"
 
 _WINDOWS_MSCORE_EXES = (
     ("MuseScore 4", "bin", "MuseScore4.exe"),
@@ -93,18 +96,65 @@ class StructureResult:
     bass: stream.Part
 
 
+def resolve_midi_ops_file(
+    explicit: str | Path | None = None, *, measures_2x_less: bool = True
+) -> Path | None:
+    """MuseScore MIDI import operations file to pass via `-M`, or None.
+
+    An explicit file (Config.midi_ops_file / MSCORE_MIDI_OPS) wins. Otherwise a
+    generated file pins <MeasureCount2xLess>true</MeasureCount2xLess>: MuseScore
+    then treats its detected beat as half its length (eighth instead of quarter),
+    halving note values and tempo. Without it, beat detection on transcription
+    MIDIs tends to lock onto the fastest pulse (e.g. an 86 bpm waltz imported as
+    173 bpm with quarter-note arpeggios spread over two measures). The operation
+    only applies to MuseScore's human-performance path; quantized MIDI is
+    unaffected by it.
+    """
+    if explicit:
+        path = Path(explicit)
+        if not path.exists():
+            raise FileNotFoundError(f"MIDI import operations file not found: {path}")
+        return path
+    if not measures_2x_less:
+        return None
+    ops_path = _MIDI_OPS_DIR / "midi_ops_2x_less.musicxml"
+    ops_path.parent.mkdir(parents=True, exist_ok=True)
+    ops_path.write_text(
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        "<MidiOptions>\n"
+        "  <MeasureCount2xLess>true</MeasureCount2xLess>\n"
+        "</MidiOptions>\n",
+        encoding="utf-8",
+    )
+    return ops_path
+
+
+def _mscore_command(
+    binary: Path,
+    musicxml_path: Path,
+    midi_path: Path,
+    midi_ops_file: Path | None,
+) -> list[str]:
+    command = [str(binary)]
+    if midi_ops_file is not None:
+        command += ["-M", str(midi_ops_file)]
+    command += ["-o", str(musicxml_path), str(midi_path)]
+    return command
+
+
 def midi_to_musicxml(
     midi_path: Path,
     musicxml_path: Path,
     *,
     mscore_bin: str | None = None,
     timeout: float = 120.0,
+    midi_ops_file: Path | None = None,
 ) -> StructureResult:
     binary = resolve_mscore_binary(mscore_bin)
     musicxml_path.parent.mkdir(parents=True, exist_ok=True)
 
     proc = subprocess.run(
-        [str(binary), "-o", str(musicxml_path), str(midi_path)],
+        _mscore_command(binary, musicxml_path, midi_path, midi_ops_file),
         capture_output=True,
         text=True,
         timeout=timeout,
