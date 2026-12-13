@@ -24,9 +24,27 @@ DEFAULT_MSCORE_PATHS = (
     "/Applications/MuseScore 3.app/Contents/MacOS/mscore",
 )
 
+_WINDOWS_MSCORE_EXES = (
+    ("MuseScore 4", "bin", "MuseScore4.exe"),
+    ("MuseScore 4", "bin", "mscore.exe"),
+    ("MuseScore 3", "bin", "MuseScore3.exe"),
+    ("MuseScore 3", "bin", "mscore.exe"),
+)
+
 
 class MuseScoreNotFound(RuntimeError):
     pass
+
+
+def _windows_mscore_paths() -> list[Path]:
+    """Windows install candidates: per-machine Program Files and per-user LOCALAPPDATA."""
+    roots = (
+        os.environ.get("ProgramFiles", ""),
+        os.environ.get("ProgramFiles(x86)", ""),
+        os.environ.get("ProgramW6432", ""),
+        os.path.join(os.environ.get("LOCALAPPDATA", ""), "Programs"),
+    )
+    return [Path(root, *rel) for root in roots if root for rel in _WINDOWS_MSCORE_EXES]
 
 
 def resolve_mscore_binary(override: str | None = None) -> Path:
@@ -43,7 +61,12 @@ def resolve_mscore_binary(override: str | None = None) -> Path:
             raise MuseScoreNotFound(f"MSCORE_BIN points to missing file: {env}")
         return path
 
-    on_path = shutil.which("mscore") or shutil.which("musescore")
+    on_path = (
+        shutil.which("mscore")
+        or shutil.which("musescore")
+        or shutil.which("MuseScore4")
+        or shutil.which("MuseScore3")
+    )
     if on_path:
         return Path(on_path)
 
@@ -51,9 +74,14 @@ def resolve_mscore_binary(override: str | None = None) -> Path:
         if Path(candidate).exists():
             return Path(candidate)
 
+    for candidate in _windows_mscore_paths():
+        if candidate.exists():
+            return candidate
+
     raise MuseScoreNotFound(
-        "Could not locate the mscore binary. Install MuseScore "
-        "(brew install --cask musescore) or set MSCORE_BIN."
+        "Could not locate the MuseScore binary. Install MuseScore "
+        "(macOS: brew install --cask musescore; Windows: the installer from "
+        "musescore.org; Linux: apt install musescore) or set MSCORE_BIN."
     )
 
 
