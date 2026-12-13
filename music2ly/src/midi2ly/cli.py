@@ -5,8 +5,9 @@ import sys
 from pathlib import Path
 
 from music2ly.config import Config
-from music2ly.models import PipelinePaths
-from video2ly.pipeline import ALL_STEPS, run_pipeline
+
+from midi2ly.models import MidiPaths
+from midi2ly.pipeline import ALL_STEPS, run_pipeline
 
 
 def parse_steps(raw: str) -> set[str]:
@@ -15,49 +16,31 @@ def parse_steps(raw: str) -> set[str]:
     steps = {s.strip() for s in raw.split(",") if s.strip()}
     unknown = steps - set(ALL_STEPS)
     if unknown:
-        raise argparse.ArgumentTypeError(f"Unknown steps: {unknown}. Valid: {', '.join(ALL_STEPS)}, all")
+        raise argparse.ArgumentTypeError(
+            f"Unknown steps: {unknown}. Valid: {', '.join(ALL_STEPS)}, all"
+        )
     return steps
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Convert a YouTube piano performance to LilyPond sheet music.",
+        description="Convert a MIDI piano file to LilyPond sheet music.",
     )
-    parser.add_argument("url", help="YouTube video URL")
+    parser.add_argument(
+        "target",
+        help="Directory containing a MIDI file (e.g. 'Foo Bar' for ./output/Foo Bar, or path/to/dir), or path to a .mid/.midi file",
+    )
     parser.add_argument(
         "--title",
         "-t",
-        required=True,
-        help="Song title; artifacts and score go under output/<title>/",
-    )
-    parser.add_argument(
-        "--quantize-subdiv",
-        type=int,
-        choices=[2, 4, 8],
-        default=4,
-        help="Beat-snap grid for tempo quantize step: subdivisions per beat "
-        "(2=8th, 4=16th, 8=32nd; default: 4)",
+        default=None,
+        help="Song title (default: derived from target directory or MIDI file name); artifacts and score go in that directory",
     )
     parser.add_argument(
         "--chunk-seconds",
         type=float,
         default=20.0,
         help="Target seconds per MusicXML chunk (default: 20)",
-    )
-    parser.add_argument(
-        "--transcription-backend",
-        choices=["piano", "basic-pitch"],
-        default="piano",
-        help="Audio-to-MIDI backend (default: piano)",
-    )
-    parser.add_argument(
-        "--sensitivity",
-        choices=["low", "medium", "high"],
-        default=None,
-        help="Transcription sensitivity preset (default: medium). "
-        "Bundles onset/frame thresholds and post-quantize note filters. "
-        "Lower = stricter, fewer ghost notes from effects/reverb. "
-        "Higher = captures quieter/shorter notes.",
     )
     parser.add_argument(
         "--steps",
@@ -85,24 +68,16 @@ def main(argv: list[str] | None = None) -> int:
 
     config = Config.load(
         env_file=args.env_file,
-        quantize_subdiv=args.quantize_subdiv,
         chunk_seconds=args.chunk_seconds,
-        transcription_backend=args.transcription_backend,
-        sensitivity=args.sensitivity,
     )
 
-    paths = PipelinePaths.from_title(args.title)
-    paths = PipelinePaths.from_project_dir(
-        paths.work_dir.resolve(),
-        paths.output_path.resolve(),
-    )
+    paths, title = MidiPaths.from_target(args.target, title=args.title)
 
     try:
         run_pipeline(
-            args.url,
             paths,
             config,
-            title=args.title,
+            title=title,
             steps=args.steps,
             resume=args.resume,
         )

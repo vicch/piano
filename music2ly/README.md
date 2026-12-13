@@ -2,29 +2,26 @@
 
 Local Python project that turns music into LilyPond sheet music. It ships three CLIs over a shared core (`src/music2ly`, MusicXML structuring and deterministic MusicXML-to-LilyPond translation):
 
-- **video2ly** — YouTube piano performance to LilyPond (audio pipeline).
+- **midi2ly** — MIDI piano file to LilyPond (MIDI pipeline).
 - **image2ly** — Sheet music image (PNG/JPG) to LilyPond via OMR (image pipeline).
 - **scanprep** — Raw low-quality scans/photocopies to clean, OMR-ready pages (adaptive image pre-processing for image2ly).
 
 Install dependencies for the tool(s) you need; heavy dependencies are isolated in extras and imported lazily:
 
 ```bash
-uv sync --extra video    # video2ly stack (yt-dlp, torch, piano-transcription, librosa, mido)
-uv sync --extra image    # image2ly stack (oemer); homr runs externally via `uvx homr`
-uv sync --extra scan     # scanprep stack (opencv-python, numpy, pillow)
-uv sync --extra all      # all three stacks
-uv sync --extra dev      # development and test dependencies (pytest)
+uv sync                   # shared core only — everything midi2ly needs (it drives the external MuseScore CLI)
+uv sync --extra image     # image2ly stack (oemer); homr runs externally via `uvx homr`
+uv sync --extra scan      # scanprep stack (opencv-python, numpy, pillow)
+uv sync --extra all       # all stacks
+uv sync --extra dev       # development and test dependencies (pytest)
 ```
 
 ## Pipelines
 
-### video2ly pipeline (5 steps)
+### midi2ly pipeline (2 steps)
 
-1. **Extract (`extract`)** — `yt-dlp` + `ffmpeg` → `audio.wav`
-2. **Transcribe (`transcribe`)** — `piano-transcription-inference` (default, includes sustain pedal) or `basic-pitch` → `transcription.mid`
-3. **Quantize (`quantize`)** — `librosa` beat tracking snaps note onsets/offsets to beat grid and filters short/quiet ghost notes → `transcription.quantized.mid`
-4. **Structure (`musicxml`)** — MuseScore CLI (`mscore`) assigns hands, voices, tuplets, and export grand-staff MusicXML (`structured.musicxml`), then `music21` splits it into manageable chunks in `chunks/`
-5. **Engrave (`lilypond`)** — Deterministic syntax engine translates MusicXML into clean, template-conforming LilyPond notation (`<title>.ly`)
+1. **Structure (`musicxml`)** — MuseScore CLI (`mscore`) infers tempo/time signature, assigns hands across two staves, splits polyphonic voices, detects tuplets, and exports grand-staff MusicXML (`structured.musicxml`), then `music21` splits it into manageable chunks in `chunks/`
+2. **Engrave (`lilypond`)** — Deterministic syntax engine translates MusicXML into clean, template-conforming LilyPond notation (`<title>.ly`)
 
 ### image2ly pipeline (3 steps)
 
@@ -50,10 +47,8 @@ All kernel sizes derive from the measured staff spacing, so any scan resolution,
 | Dependency | Required for | Install |
 |------------|--------------|---------|
 | [uv](https://docs.astral.sh/uv/) | Python environment & package management | `curl -LsSf https://astral.sh/uv/install.sh \| sh` or `./setup.sh` |
-| [ffmpeg](https://ffmpeg.org/) | Audio extraction (`video2ly`) | `brew install ffmpeg` / `apt install ffmpeg` / `winget install Gyan.FFmpeg` |
-| [MuseScore](https://musescore.org/) | MIDI → MusicXML structuring (`video2ly`) | `brew install --cask musescore` / `apt install musescore3` / set `MSCORE_BIN` |
+| [MuseScore](https://musescore.org/) | MIDI → MusicXML structuring (`midi2ly`) | `brew install --cask musescore` / `apt install musescore3` / set `MSCORE_BIN` |
 | [homr](https://github.com/homr-omr/homr) / `uvx` | OMR recognition (`image2ly` default) | Handled automatically via `uvx homr` when `uv` is installed |
-| NVIDIA CUDA / Apple Silicon (MPS) | GPU acceleration for audio transcription | PyTorch uses CUDA or Apple Silicon Metal (MPS) when available |
 | [LilyPond](https://lilypond.org/) (optional) | Compile generated `.ly` → PDF | `brew install lilypond` / `apt install lilypond` / Windows installer |
 
 ## Setup
@@ -70,46 +65,50 @@ chmod +x setup.sh
 
 ```bash
 cd music2ly
-uv sync --extra video --extra dev   # or --extra all
+uv sync --extra dev   # or --extra all
 ```
 
 ## Usage
 
-### video2ly
+### midi2ly
 
-Full pipeline (creates artifacts and sheet music under `output/<title>/`):
+Converts a MIDI piano file to LilyPond. The input layout follows image2ly: a sub-directory under `output/` holds all starting, intermediate, and final files for one project, and the MIDI file you drop there is the starting point of the pipeline.
+
+Place your MIDI file (`.mid` / `.midi`) inside `output/<title>/` and pass the song title / directory name:
 
 ```bash
-uv run video2ly "https://www.youtube.com/watch?v=VIDEO_ID" \
-  --title "My Song Title"
+# My Song.mid sits in output/My Song/
+uv run midi2ly "My Song"
 ```
+
+You can also pass an explicit directory or a single MIDI file directly (the file is copied into `output/<title>/` first, exactly like image2ly does with images):
+
+```bash
+uv run midi2ly path/to/project/
+uv run midi2ly path/to/song.mid --title "My Song"
+```
+
+Exactly one MIDI file is expected per project directory; multiple MIDI files are an error rather than a guess.
 
 Resume after interruption (skips steps whose artifacts already exist):
 
 ```bash
-uv run video2ly "https://www.youtube.com/watch?v=VIDEO_ID" \
-  --title "My Song Title" \
-  --resume
+uv run midi2ly "My Song" --resume
 ```
 
-Run specific pipeline steps:
+Run specific steps:
 
 ```bash
-uv run video2ly "URL" --title "My Song Title" --steps extract
-uv run video2ly "URL" --title "My Song Title" --steps transcribe
-uv run video2ly "URL" --title "My Song Title" --steps quantize
-uv run video2ly "URL" --title "My Song Title" --steps musicxml
-uv run video2ly "URL" --title "My Song Title" --steps lilypond
-# Or comma-separated combinations:
-uv run video2ly "URL" --title "My Song Title" --steps quantize,musicxml
+uv run midi2ly "My Song" --steps musicxml
+uv run midi2ly "My Song" --steps lilypond
 ```
 
-Key options:
+Options:
 
-- `--sensitivity {low,medium,high}` — transcription sensitivity preset (default: `medium`). Lower sensitivity is stricter and reduces ghost notes from audio effects/reverb; higher sensitivity captures quieter/shorter notes.
-- `--quantize-subdiv {2,4,8}` — beat-snap grid subdivisions per beat (2=8th, 4=16th [default], 8=32nd).
-- `--chunk-seconds 20` — target duration in seconds per MusicXML chunk (default: 20).
-- `--transcription-backend {piano,basic-pitch}` — default `piano` (PyTorch CRNN model with sustain pedal detection).
+- `--title`, `-t` — Song title override (default: directory or MIDI file name).
+- `--chunk-seconds 20` — Target chunk duration in seconds (default: 20).
+- `--steps` — Comma-separated steps (`musicxml,lilypond` or `all`).
+- `--resume` — Skip steps whose artifacts already exist.
 - `--env-file PATH` — path to custom `.env` file.
 
 ### image2ly
@@ -195,10 +194,8 @@ Options (defaults adapt per page; these override the automatic decisions):
 ```
 output/<title>/
 ├── <title>.ly                  # Final merged LilyPond score (matches template/base.ly)
-├── audio.wav                   # Extracted audio (video2ly)
-├── transcription.mid           # Raw transcribed MIDI with sustain pedal (video2ly)
-├── transcription.quantized.mid # Beat-snapped MIDI (video2ly)
-├── structured.musicxml         # Structured MusicXML from MuseScore (video2ly)
+├── <input>.mid                  # Starting MIDI input (midi2ly)
+├── structured.musicxml         # Structured MusicXML from MuseScore (midi2ly)
 ├── recognized_001.musicxml     # Page 1 OMR output (image2ly)
 ├── recognized_002.musicxml     # Page 2 OMR output (image2ly)
 ├── recognized.musicxml         # Merged grand-staff MusicXML (image2ly)

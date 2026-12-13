@@ -12,10 +12,11 @@
     \chords {
     }
     \new Staff {
-      \tempo 4 = 96
       \clef treble
       \key c \major
       \time 3/4
+    }
+    \new Dynamics {
     }
     \new Staff {
       \clef bass

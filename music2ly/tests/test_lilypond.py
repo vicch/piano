@@ -172,13 +172,13 @@ def test_translate_chunk_and_all_chunks_deterministic(tmp_path):
         lilypond_chunks_dir=chunks_dir,
         output_path=out_file,
         title="OutputSong",
-        source="https://www.youtube.com/watch?v=TEST1234",
+        source="output/OutputSong/OutputSong (EveryonePiano 42).mid",
     )
 
     assert result_path.exists()
     content = result_path.read_text(encoding="utf-8")
     assert '#(define title      "OutputSong")' in content
-    assert '#(define source     "YouTube TEST1234")' in content
+    assert '#(define source     "EveryonePiano 42")' in content
     assert "c'4 d'4 e'4 f'4" in content
     assert "g'1" in content
     assert (chunks_dir / "chunk_001.ly").exists()

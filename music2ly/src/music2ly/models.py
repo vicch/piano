@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tiff", ".tif"}
+MIDI_EXTENSIONS = {".mid", ".midi"}
 
 # Suffix convention of the legacy scanprep backup scheme ("1.jpg" was renamed
 # to "1 (original).jpg" before the cleaned "1.png" was written). scanprep now
@@ -44,6 +45,20 @@ def find_image_files(directory: Path, *, include_originals: bool = False) -> lis
     return sorted(images, key=natural_sort_key)
 
 
+def find_midi_files(directory: Path) -> list[Path]:
+    """Find all MIDI files directly in a directory in natural sort order.
+
+    Only top-level files are listed; subdirectories are never scanned.
+    """
+    if not directory.exists() or not directory.is_dir():
+        return []
+    midis = [
+        f for f in directory.iterdir()
+        if f.is_file() and f.suffix.lower() in MIDI_EXTENSIONS
+    ]
+    return sorted(midis, key=natural_sort_key)
+
+
 @dataclass
 class ChunkInfo:
     index: int
@@ -70,51 +85,3 @@ def slugify_title(title: str) -> str:
     if not name:
         raise ValueError("Title must contain at least one usable character")
     return name
-
-
-@dataclass
-class PipelinePaths:
-    work_dir: Path
-    audio_path: Path
-    midi_path: Path
-    quantized_midi_path: Path
-    quantize_meta_path: Path
-    musicxml_path: Path
-    chunks_dir: Path
-    lilypond_chunks_dir: Path
-    output_path: Path
-    transcription_meta_path: Path
-
-    @classmethod
-    def from_title(
-        cls,
-        title: str,
-        *,
-        output_root: Path = Path("output"),
-    ) -> PipelinePaths:
-        basename = slugify_title(title)
-        project_dir = output_root / basename
-        return cls.from_project_dir(project_dir, project_dir / f"{basename}.ly")
-
-    @classmethod
-    def from_project_dir(cls, project_dir: Path, output_path: Path) -> PipelinePaths:
-        project_dir.mkdir(parents=True, exist_ok=True)
-        chunks_dir = project_dir / "chunks"
-        lilypond_chunks_dir = project_dir / "lilypond_chunks"
-        return cls(
-            work_dir=project_dir,
-            audio_path=project_dir / "audio.wav",
-            midi_path=project_dir / "transcription.mid",
-            quantized_midi_path=project_dir / "transcription.quantized.mid",
-            quantize_meta_path=project_dir / "transcription.quantized.meta.json",
-            musicxml_path=project_dir / "structured.musicxml",
-            chunks_dir=chunks_dir,
-            lilypond_chunks_dir=lilypond_chunks_dir,
-            output_path=output_path,
-            transcription_meta_path=project_dir / "transcription.meta.json",
-        )
-
-    @classmethod
-    def from_work_dir(cls, work_dir: Path, output_path: Path) -> PipelinePaths:
-        """Backward-compatible alias for tests and custom layouts."""
-        return cls.from_project_dir(work_dir, output_path)

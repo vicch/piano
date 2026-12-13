@@ -11,9 +11,9 @@ from music21 import stream
 from music2ly.models import ChunkInfo
 
 
-# MusicXML elements/attrs that are pure engraving cruft for our LLM translation.
+# MusicXML elements/attrs that are pure engraving cruft for our translation.
 # Dropping them shrinks chunk size 40-60% with zero information loss for LilyPond
-# output (the LLM doesn't need page layout, stem direction, or voicing hints).
+# output (the converter doesn't need page layout, stem direction, or voicing hints).
 _SLIM_DROP_TAGS = {
     "identification",
     "defaults",
@@ -46,7 +46,7 @@ _SLIM_DROP_ATTRS = {
 
 
 def slim_musicxml(xml_text: str) -> str:
-    """Strip engraving/layout cruft from MusicXML so the LLM sees just the music."""
+    """Strip engraving/layout cruft from MusicXML so the converter sees just the music."""
     xml_text = re.sub(r"<!DOCTYPE[^>]*>", "", xml_text)
     root = ET.fromstring(xml_text)
     _slim_element(root)
@@ -189,7 +189,7 @@ def split_grand_staff_xml(xml_text: str) -> str | None:
 def load_grand_staff(musicxml_path: Path) -> tuple[stream.Part, stream.Part, int]:
     """Parse a MusicXML file into (treble, bass, measure_count).
 
-    Source-agnostic: works for MuseScore output (video2ly) and OMR output
+    Source-agnostic: works for MuseScore output (midi2ly) and OMR output
     (image2ly). A piano grand staff that music21 already splits into two Parts is
     used as-is; a single multi-staff part (common from OMR) is first fanned out
     by staff via ``split_grand_staff_xml``. Falls back to duplicating the sole
@@ -279,7 +279,7 @@ def chunk_musicxml(
     """Split treble/bass parts into per-chunk MusicXML files.
 
     ``make_notation`` controls music21's re-notation on export. Keep it True for
-    MIDI-derived parts (video2ly) that need rest/tie/beam derivation. Set it
+    MIDI-derived parts (midi2ly) that need rest/tie/beam derivation. Set it
     False for OMR output (image2ly): those measures are already segmented, and
     re-deriving ties trips music21 on irregular OMR measures.
     """

@@ -6,7 +6,8 @@ from image2ly.models import (
     find_image_files,
     natural_sort_key,
 )
-from music2ly.models import PipelinePaths, slugify_title
+from midi2ly.models import MidiPaths
+from music2ly.models import find_midi_files, slugify_title
 
 
 def test_slugify_title():
@@ -20,15 +21,6 @@ def test_slugify_title():
 def test_slugify_title_empty():
     with pytest.raises(ValueError):
         slugify_title("   ")
-
-
-def test_paths_from_title(tmp_path, monkeypatch):
-    monkeypatch.chdir(tmp_path)
-    paths = PipelinePaths.from_title("Test Piece")
-    project = (tmp_path / "output" / "Test Piece").resolve()
-    assert paths.work_dir.resolve() == project
-    assert paths.output_path.resolve() == (project / "Test Piece.ly").resolve()
-    assert paths.chunks_dir.resolve() == (project / "chunks").resolve()
 
 
 def test_natural_sort_key():
@@ -138,5 +130,110 @@ def test_image_paths_with_sequence_in_images(tmp_path):
     (d / "Für Elise (EveryonePiano 47) 1.png").write_text("")
     (d / "Für Elise (EveryonePiano 47) 2.png").write_text("")
     paths, title = ImagePaths.from_target(d)
+    assert title == "Für Elise"
+    assert paths.output_path == d.resolve() / "Für Elise (EveryonePiano 47).ly"
+
+
+def test_find_midi_files(tmp_path):
+    d = tmp_path / "song"
+    d.mkdir()
+    (d / "song.mid").write_text("")
+    (d / "other.MIDI").write_text("")
+    (d / "ignore.txt").write_text("")
+    (d / "ignore.musicxml").write_text("")
+    (d / "chunks").mkdir()
+    (d / "chunks" / "nested.mid").write_text("")
+
+    found = find_midi_files(d)
+    assert [f.name for f in found] == ["other.MIDI", "song.mid"]
+
+
+def test_midi_paths_from_target_dir_name(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    target_dir = tmp_path / "output" / "Foo Bar"
+    target_dir.mkdir(parents=True)
+    (target_dir / "song.mid").write_text("")
+
+    paths, title = MidiPaths.from_target("Foo Bar")
+    assert title == "Foo Bar"
+    assert paths.work_dir == target_dir.resolve()
+    assert paths.source_midi == (target_dir / "song.mid").resolve()
+    assert paths.musicxml_path == target_dir.resolve() / "structured.musicxml"
+    assert paths.chunks_dir == target_dir.resolve() / "chunks"
+    assert paths.output_path == target_dir.resolve() / "Foo Bar.ly"
+
+
+def test_midi_paths_from_existing_custom_dir(tmp_path):
+    custom_dir = tmp_path / "custom_song"
+    custom_dir.mkdir()
+    (custom_dir / "score.midi").write_text("")
+
+    paths, title = MidiPaths.from_target(custom_dir)
+    assert title == "custom_song"
+    assert paths.work_dir == custom_dir.resolve()
+    assert paths.source_midi == (custom_dir / "score.midi").resolve()
+    assert paths.output_path == custom_dir.resolve() / "custom_song.ly"
+
+
+def test_midi_paths_with_title_override(tmp_path):
+    d = tmp_path / "my_dir"
+    d.mkdir()
+    (d / "song.mid").write_text("")
+    paths, title = MidiPaths.from_target(d, title="Custom Title")
+    assert title == "Custom Title"
+    assert paths.output_path == d.resolve() / "Custom Title.ly"
+
+
+def test_midi_paths_from_external_file(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    midi_file = tmp_path / "downloads" / "My Song.mid"
+    midi_file.parent.mkdir(parents=True)
+    midi_file.write_text("")
+
+    paths, title = MidiPaths.from_target(midi_file)
+    assert title == "My Song"
+    work_dir = (tmp_path / "output" / "My Song").resolve()
+    assert paths.work_dir == work_dir
+    assert paths.source_midi == midi_file.resolve()
+    assert paths.output_path == work_dir / "My Song.ly"
+
+
+def test_midi_paths_from_file_already_in_output(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    work_dir = tmp_path / "output" / "My Song"
+    work_dir.mkdir(parents=True)
+    midi_file = work_dir / "My Song.mid"
+    midi_file.write_text("")
+
+    paths, title = MidiPaths.from_target(midi_file)
+    assert title == "My Song"
+    assert paths.work_dir == work_dir.resolve()
+    assert paths.source_midi == midi_file.resolve()
+
+
+def test_midi_paths_multiple_midis_raise(tmp_path):
+    d = tmp_path / "song"
+    d.mkdir()
+    (d / "a.mid").write_text("")
+    (d / "b.mid").write_text("")
+
+    with pytest.raises(ValueError, match="Multiple MIDI files"):
+        MidiPaths.from_target(d)
+
+
+def test_midi_paths_with_sequence_in_midi_name(tmp_path):
+    d = tmp_path / "Für Elise"
+    d.mkdir()
+    (d / "Für Elise (EveryonePiano 47).mid").write_text("")
+    paths, title = MidiPaths.from_target(d)
+    assert title == "Für Elise"
+    assert paths.output_path == d.resolve() / "Für Elise (EveryonePiano 47).ly"
+
+
+def test_midi_paths_with_sequence_in_title(tmp_path):
+    d = tmp_path / "Für Elise (EveryonePiano 47)"
+    d.mkdir()
+    (d / "song.mid").write_text("")
+    paths, title = MidiPaths.from_target(d)
     assert title == "Für Elise"
     assert paths.output_path == d.resolve() / "Für Elise (EveryonePiano 47).ly"

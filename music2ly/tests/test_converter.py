@@ -96,9 +96,9 @@ def test_derive_sequence():
     ]
     assert _derive_sequence(imgs) == "EveryonePiano 47"
 
-    # From YouTube URL
-    assert _derive_sequence("https://www.youtube.com/watch?v=7I34903vez8") == "YouTube 7I34903vez8"
-    assert _derive_sequence("https://youtu.be/7I34903vez8") == "YouTube 7I34903vez8"
+    # From MIDI file names
+    assert _derive_sequence("Für Elise (EveryonePiano 47).mid") == "EveryonePiano 47"
+    assert _derive_sequence(Path("output/My Song/My Song (MuseScore 12345).midi")) == "MuseScore 12345"
 
     # Default to empty string when not found
     assert _derive_sequence("Moonlight Sonata.png") == ""

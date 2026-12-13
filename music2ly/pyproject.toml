@@ -1,24 +1,20 @@
 [project]
 name = "music2ly"
 version = "0.1.0"
-description = "Music to LilyPond sheet music: video2ly (audio), image2ly (sheet image), and scanprep (scan clean-up) tools over a shared core"
+description = "Music to LilyPond sheet music: midi2ly (MIDI), image2ly (sheet image), and scanprep (scan clean-up) tools over a shared core"
 readme = "README.md"
 requires-python = ">=3.10,<3.13"
 # Shared core: MusicXML handling + deterministic MusicXML->LilyPond translation engine.
-# Heavy, tool-specific deps live in the extras below and are imported lazily,
-# so installing one tool's extra never drags in the other tool's stack.
+# midi2ly needs no extra Python deps: it drives the external MuseScore CLI (mscore)
+# and reuses music21 from the core. Heavy, tool-specific deps live in the extras
+# below and are imported lazily, so installing one tool's extra never drags in
+# the other tool's stack.
 dependencies = [
     "music21>=9.1.0",
     "python-dotenv>=1.0.0",
 ]
 
 [project.optional-dependencies]
-# video2ly: YouTube audio -> MIDI -> MusicXML
-video = [
-    "yt-dlp>=2024.0.0",
-    "piano-transcription-inference>=0.0.6",
-    "torch>=2.0.0",
-]
 # image2ly: sheet image -> MusicXML (OMR). homr is run as an external CLI
 # (uvx homr, AGPL) and is intentionally not a Python dependency here.
 # oemer's PyPI wheel is Linux-built and hardcodes onnxruntime-gpu (no macOS
@@ -34,13 +30,8 @@ scan = [
     "numpy>=1.24",
     "pillow>=10.0",
 ]
-# Optional transcription backend; basic-pitch may require Python 3.10-3.11 on
-# macOS (tensorflow-macos wheels). Default video "piano" backend works on 3.10-3.12.
-transcribe-basic = [
-    "basic-pitch>=0.4.0",
-]
 all = [
-    "music2ly[video,image,scan]",
+    "music2ly[image,scan]",
 ]
 dev = [
     "pytest>=8.0.0",
@@ -52,7 +43,7 @@ dev = [
 ]
 
 [project.scripts]
-video2ly = "video2ly.cli:main"
+midi2ly = "midi2ly.cli:main"
 image2ly = "image2ly.cli:main"
 scanprep = "scanprep.cli:main"
 

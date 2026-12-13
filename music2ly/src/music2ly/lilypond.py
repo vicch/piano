@@ -4,7 +4,6 @@ import os
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from urllib.parse import parse_qs, urlparse
 
 from music2ly.config import Config, project_root
 from music2ly.converter import (
@@ -36,19 +35,6 @@ def _derive_sequence(source: str | Path | list[Path]) -> str:
             if seq:
                 return seq
         return ""
-
-    src_str = str(source)
-    if src_str.startswith("http://") or src_str.startswith("https://"):
-        parsed = urlparse(src_str)
-        host = (parsed.hostname or "").lower()
-        if host in ("youtu.be",):
-            video_id = parsed.path.lstrip("/")
-        elif "youtube" in host:
-            q = parse_qs(parsed.query)
-            video_id = (q.get("v") or [""])[0] or parsed.path.rsplit("/", 1)[-1]
-        else:
-            return ""
-        return f"YouTube {video_id}" if video_id else ""
 
     p = Path(source)
     seq = _extract_parentheses_content(p.name)
