@@ -5,7 +5,7 @@
 #(define source     "")
 #(define total-page 1)
 
-\include "../template/base.ly"
+\include "../../template/base.ly"
 
 \score {
   \new PianoStaff <<

@@ -114,7 +114,7 @@
 
     \override Stem.length-fraction = #1
     \override Stem.thickness = #1.5
-    \override Beam.damping = #1.2
+    \override Beam.damping = #1.5
 
     \override Slur.ratio = #0.4      % curve height / curve length (default about 0.33)
     \override Slur.height-limit = #3 % cap on height, in staff-spaces (default about 2)
