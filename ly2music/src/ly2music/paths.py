@@ -10,11 +10,9 @@ LY_EXTENSIONS = {".ly"}
 # A bare name or a path that does not exist is also looked up under these roots.
 SEARCH_ROOTS = (
     Path("."),
-    Path("music"),
-    Path("song"),
+    Path("sheet"),
     Path("output"),
-    Path("../music"),
-    Path("../song"),
+    Path("../sheet"),
 )
 
 
@@ -89,7 +87,7 @@ def resolve_target(
     else:
         searched = ", ".join(str(c) for c in candidates[:2])
         raise ValueError(
-            f"Piece not found: {target!r} (looked at {searched}, music/, song/)"
+            f"Piece not found: {target!r} (looked at {searched}, sheet/, output/)"
         )
 
     midi_path = _pick_midi(midis, ly_files)

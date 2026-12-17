@@ -146,14 +146,14 @@ def test_perform_unfolds_repeats(tmp_path):
 
 def test_resolve_target_directory_and_name(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    piece = tmp_path / "music" / "Minuet in G"
+    piece = tmp_path / "sheet" / "Minuet in G"
     piece.mkdir(parents=True)
     (piece / "Minuet in G (Book).mid").write_text("")
     (piece / "Minuet in G (Book).ly").write_text("")
     (piece / "notes.txt").write_text("")
 
     assert [p.name for p in find_files(piece, {".mid", ".midi"})] == ["Minuet in G (Book).mid"]
-    paths = resolve_target("music/Minuet in G")
+    paths = resolve_target("sheet/Minuet in G")
     assert isinstance(paths, PiecePaths)
     assert paths.title == "Minuet in G"
     assert paths.ly_path.name == "Minuet in G (Book).ly"
@@ -168,7 +168,7 @@ def test_resolve_target_errors(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     with pytest.raises(ValueError, match="not found"):
         resolve_target("Nowhere")
-    empty = tmp_path / "music" / "Empty"
+    empty = tmp_path / "sheet" / "Empty"
     empty.mkdir(parents=True)
     with pytest.raises(ValueError, match="No MIDI file"):
         resolve_target("Empty")

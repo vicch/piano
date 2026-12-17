@@ -1,38 +1,36 @@
 {
-  "music": [
+  "sheet": [
     {
       "name": "Brahms' Lullaby (EveryonePiano 544)",
-      "dir": "music/Brahms' Lullaby"
+      "dir": "sheet/Brahms' Lullaby"
     },
     {
       "name": "Greensleeves (100 首让人安静的流行钢琴曲)",
-      "dir": "music/Greensleeves"
+      "dir": "sheet/Greensleeves"
     },
     {
       "name": "Minuet (A First Book of Classical Music)",
-      "dir": "music/Minuet"
+      "dir": "sheet/Minuet"
     },
     {
       "name": "Minuet in G (A First Book of Classical Music)",
-      "dir": "music/Minuet in G"
+      "dir": "sheet/Minuet in G"
     },
-    {
-      "name": "空から降ってきた少女 (EveryonePiano 1596)",
-      "dir": "music/空から降ってきた少女"
-    },
-    {
-      "name": "空から降ってきた少女 (钢琴故事 - 久石让经典钢琴作品全集)",
-      "dir": "music/空から降ってきた少女"
-    }
-  ],
-  "song": [
     {
       "name": "水晶 (EveryonePiano 313)",
-      "dir": "song/水晶"
+      "dir": "sheet/水晶"
     },
     {
       "name": "白桦林",
-      "dir": "song/白桦林"
+      "dir": "sheet/白桦林"
+    },
+    {
+      "name": "空から降ってきた少女 (EveryonePiano 1596)",
+      "dir": "sheet/空から降ってきた少女"
+    },
+    {
+      "name": "空から降ってきた少女 (钢琴故事 - 久石让经典钢琴作品全集)",
+      "dir": "sheet/空から降ってきた少女"
     }
   ]
 }

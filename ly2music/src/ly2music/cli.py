@@ -29,7 +29,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "target",
-        help="Piece directory with a .mid and .ly (e.g. \"music/Minuet in G\"), a .mid file, or a bare title",
+        help="Piece directory with a .mid and .ly (e.g. \"sheet/Minuet in G\"), a .mid file, or a bare title",
     )
     parser.add_argument("--title", "-t", default=None, help="Title (default: directory or MIDI file name)")
     parser.add_argument("--seed", type=int, default=None, help="Random seed of the performance (default: 1847)")

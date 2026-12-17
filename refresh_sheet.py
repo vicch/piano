@@ -13,7 +13,7 @@ sys.stdout.reconfigure(encoding='utf-8')
 
 LILYPOND_PATH = 'D:/Programs/lilypond-2.24.3/bin/lilypond.exe'
 
-INCLUDE_DIRS = ['music', 'song']
+INCLUDE_DIRS = ['sheet']
 
 SHEET_JSON = 'sheet.json'
 
@@ -30,7 +30,7 @@ def refresh():
                 name = os.path.splitext(file)[0]
                 refresh_sheet(path, name)
 
-                # Sheets may be nested in per-piece subdirectories (e.g. "music/<piece>/<sheet>.ly")
+                # Sheets may be nested in per-piece subdirectories (e.g. "sheet/<piece>/<sheet>.ly")
                 sheet_dir = os.path.relpath(path, root).replace(os.sep, '/')
                 category = sheet_dir.split('/')[0]
                 sheets[category].append({

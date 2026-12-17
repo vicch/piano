@@ -29,8 +29,8 @@ the sample folder.
 ## Usage
 
 ```bash
-uv run ly2music "../music/Minuet in G"          # directory holding <piece>.mid and <piece>.ly
-uv run ly2music "Minuet in G"                    # bare title: looked up under music/, song/, output/
+uv run ly2music "../sheet/Minuet in G"          # directory holding <piece>.mid and <piece>.ly
+uv run ly2music "Minuet in G"                    # bare title: looked up under sheet/, output/
 uv run ly2music "path/to/piece.mid"              # a MIDI file (uses the sibling .ly when present)
 ```
 
