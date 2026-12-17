@@ -1,7 +1,8 @@
-# music2ly
+# tool
 
-Local Python project that turns music into LilyPond sheet music. It ships three CLIs over a shared core (`src/music2ly`, MusicXML structuring and deterministic MusicXML-to-LilyPond translation):
+Local Python project for working with piano scores. It ships four CLIs over a shared core (`src/music2ly`, MusicXML structuring and deterministic MusicXML-to-LilyPond translation):
 
+- **ly2music** — LilyPond score + MIDI to an expressive solo piano MP3 (score interpretation, performance engine, sampled renderer).
 - **midi2ly** — MIDI piano file to LilyPond (MIDI pipeline).
 - **image2ly** — Sheet music image (PNG/JPG) to LilyPond via OMR (image pipeline).
 - **scanprep** — Raw low-quality scans/photocopies to clean, OMR-ready pages (adaptive image pre-processing for image2ly).
@@ -17,6 +18,14 @@ uv sync --extra dev       # development and test dependencies (pytest)
 ```
 
 ## Pipelines
+
+### ly2music pipeline (3 steps)
+
+Turns a LilyPond score and its MIDI export into an expressive solo piano **MP3**, fully locally (no AI, no API). It replicates the pilot's three-layer approach:
+
+1. **Score interpretation** — the `.mid` is the authoritative note source (pitches, rhythms); the `.ly` supplies what MIDI loses: repeat structure (volta repeats and alternative endings are unfolded), partial measures, tempo markings, dynamics and hairpins, ties, slurs, articulations and fermatas.
+2. **Performance engine** — a deterministic, rule-based "virtual pianist" (`src/ly2music/performance.py`): phrase-level tempo and dynamic arcs with small breaths at phrase ends, a ritardando into the final bar, repeated passages played slightly softer and faster, per-beat pulse shaping, metric strength per hand, a melody/accompaniment balance, independent hand timing, articulation by note length and slurs, and a little micro-timing noise (seeded, so a performance is reproducible).
+3. **Instrument renderer** — a sampler over the Salamander (Yamaha C5) grand piano recordings in `salamander/`: pitch-shifting of the sampled minor thirds, velocity-dependent tone colour, damper release, keyboard-position stereo pan, a synthetic recital-room reverb, and dynamics-preserving normalisation. FFmpeg encodes the WAV to MP3.
 
 ### midi2ly pipeline (2 steps)
 
@@ -50,13 +59,14 @@ All kernel sizes derive from the measured staff spacing, so any scan resolution,
 | [MuseScore](https://musescore.org/) | MIDI → MusicXML structuring (`midi2ly`) | `brew install --cask musescore` / `apt install musescore3` / set `MSCORE_BIN` |
 | [homr](https://github.com/homr-omr/homr) / `uvx` | OMR recognition (`image2ly` default) | Handled automatically via `uvx homr` when `uv` is installed |
 | [LilyPond](https://lilypond.org/) (optional) | Compile generated `.ly` → PDF | `brew install lilypond` / `apt install lilypond` / Windows installer |
+| [FFmpeg](https://ffmpeg.org/) | MP3 encoding (`ly2music`) | `brew install ffmpeg` / `apt install ffmpeg` / Windows installer, or set `FFMPEG_BIN` |
 
 ## Setup
 
 ### macOS / Linux
 
 ```bash
-cd music2ly
+cd tool
 chmod +x setup.sh
 ./setup.sh
 ```
@@ -64,11 +74,31 @@ chmod +x setup.sh
 ### Manual / Windows
 
 ```bash
-cd music2ly
+cd tool
 uv sync --extra dev   # or --extra all
 ```
 
 ## Usage
+
+### ly2music
+
+```bash
+uv run ly2music "../sheet/Minuet in G"          # directory holding <piece>.mid and <piece>.ly
+uv run ly2music "Minuet in G"                    # bare title: looked up under sheet/, output/
+uv run ly2music "path/to/piece.mid"              # a MIDI file (uses the sibling .ly when present)
+```
+
+A piece directory needs exactly one MIDI file; the LilyPond file with the same stem is used when present (otherwise the MIDI is played as written, without repeats or notation marks). If no `.mid` exists yet, compile the score first: `lilypond "<piece>.ly"`.
+
+Options:
+
+- `--title`, `-t` — title used for the output folder and file names (default: directory or MIDI name).
+- `--output`, `-o` — directory that receives `<title>/` (default: `output`).
+- `--seed` — random seed of the performance (default: 1847).
+- `--tempo` — base tempo in BPM, overriding the score's tempo marking.
+- `--steps perform,render,encode` — run specific steps (default: all).
+- `--resume` — skip steps whose artifacts already exist.
+- `--env-file` — path to a custom `.env` file.
 
 ### midi2ly
 
@@ -197,6 +227,9 @@ Options (defaults adapt per page; these override the automatic decisions):
 
 ```
 output/<title>/
+├── <title>.expressive.mid      # Performance as MIDI (ly2music)
+├── <title>.wav                 # Rendered 44.1 kHz stereo audio (ly2music)
+├── <title>.mp3                 # Final encoding (ly2music)
 ├── <title>.ly                  # Final merged LilyPond score (matches template/base.ly)
 ├── <input>.mid                  # Starting MIDI input (midi2ly)
 ├── structured.musicxml         # Structured MusicXML from MuseScore (midi2ly)
@@ -217,9 +250,23 @@ output/<title>/
     └── ...
 ```
 
+## Layout
+
+```
+src/
+├── ly2music/       # LilyPond + MIDI -> expressive piano MP3
+├── music2ly/       # shared MusicXML / MusicXML->LilyPond core
+├── midi2ly/        # MIDI -> MusicXML -> LilyPond
+├── image2ly/       # sheet image -> MusicXML (OMR) -> LilyPond
+└── scanprep/       # raw scan -> clean, OMR-ready pages
+salamander/         # Salamander grand piano samples (ly2music)
+tests/              # all tool tests
+output/             # per-piece working/output directories
+```
+
 ## Testing
 
 ```bash
-cd music2ly
+cd tool
 uv run pytest
 ```

@@ -1,17 +1,21 @@
 [project]
-name = "music2ly"
+name = "tool"
 version = "0.1.0"
-description = "Music to LilyPond sheet music: midi2ly (MIDI), image2ly (sheet image), and scanprep (scan clean-up) tools over a shared core"
+description = "Music tooling: ly2music (LilyPond/MIDI to expressive piano MP3), midi2ly (MIDI), image2ly (sheet image), and scanprep (scan clean-up) over a shared core"
 readme = "README.md"
 requires-python = ">=3.10,<3.13"
-# Shared core: MusicXML handling + deterministic MusicXML->LilyPond translation engine.
-# midi2ly needs no extra Python deps: it drives the external MuseScore CLI (mscore)
-# and reuses music21 from the core. Heavy, tool-specific deps live in the extras
-# below and are imported lazily, so installing one tool's extra never drags in
-# the other tool's stack.
+# Shared core: MusicXML handling + deterministic MusicXML->LilyPond translation
+# engine, plus ly2music's score interpretation, performance engine and renderer.
+# midi2ly needs no extra Python deps beyond the core: it drives the external
+# MuseScore CLI (mscore) and reuses music21 from the core. Heavy, tool-specific
+# deps live in the extras below and are imported lazily, so installing one
+# tool's extra never drags in the other tool's stack.
 dependencies = [
+    "mido>=1.3.0",
     "music21>=9.1.0",
+    "numpy>=1.24",
     "python-dotenv>=1.0.0",
+    "scipy>=1.10",
 ]
 
 [project.optional-dependencies]
@@ -31,7 +35,7 @@ scan = [
     "pillow>=10.0",
 ]
 all = [
-    "music2ly[image,scan]",
+    "tool[image,scan]",
 ]
 dev = [
     "pytest>=8.0.0",
@@ -43,6 +47,7 @@ dev = [
 ]
 
 [project.scripts]
+ly2music = "ly2music.cli:main"
 midi2ly = "midi2ly.cli:main"
 image2ly = "image2ly.cli:main"
 scanprep = "scanprep.cli:main"

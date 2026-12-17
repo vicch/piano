@@ -44,5 +44,5 @@ class Config:
 
 
 def project_root() -> Path:
-    """App root when developing from the repo (music2ly/)."""
+    """App root when developing from the repo (tool/)."""
     return Path(__file__).resolve().parents[2]
