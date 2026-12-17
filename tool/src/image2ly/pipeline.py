@@ -8,7 +8,7 @@ from pathlib import Path
 from music21 import stream
 
 from music2ly.config import Config
-from music2ly.lilypond import _derive_sequence, translate_all_chunks
+from music2ly.lilypond import translate_all_chunks
 from music2ly.models import ChunkInfo
 from music2ly.musicxml import chunk_musicxml, load_grand_staff, load_multi_grand_staff
 
@@ -69,11 +69,11 @@ def run_pipeline(
             if isinstance(paths_or_config, Config)
             else (config_or_none or Config.load())
         )
-        song_title = title or paths.work_dir.name
+        song_title = title or paths.target_key or paths.piece_dir.name
     elif isinstance(paths_or_config, ImagePaths):
         paths = paths_or_config
         config = config_or_none if isinstance(config_or_none, Config) else Config.load()
-        song_title = title or paths.work_dir.name
+        song_title = title or paths.target_key or paths.piece_dir.name
     else:
         paths, resolved_title = ImagePaths.from_target(image_or_paths, title=title or None)
         config = (
@@ -84,25 +84,19 @@ def run_pipeline(
         song_title = resolved_title
 
     if _should_run("recognize", steps):
-        # Refresh images from work_dir if empty
+        # Refresh images from the authoritative piece dir if empty
         if not paths.source_images:
-            paths.source_images = find_image_files(paths.work_dir)
+            paths.source_images = find_image_files(paths.piece_dir)
 
         if not paths.source_images and not (resume and _artifact_exists(paths.musicxml_path)):
             raise FileNotFoundError(
-                f"No sheet music images found in {paths.work_dir}. "
+                f"No sheet music images found in {paths.piece_dir}. "
                 f"Supported formats: {', '.join(sorted(IMAGE_EXTENSIONS))}"
             )
 
-        # Ensure any source image outside work_dir is copied into work_dir
-        for idx, img in enumerate(paths.source_images):
+        for img in paths.source_images:
             if not img.exists():
                 raise FileNotFoundError(f"Image not found: {img}")
-            if img.parent.resolve() != paths.work_dir.resolve():
-                dest = paths.work_dir / img.name
-                if not dest.exists():
-                    shutil.copy2(img, dest)
-                paths.source_images[idx] = dest
 
         # Recognize each page image
         total_pages = len(paths.source_images)
@@ -192,16 +186,12 @@ def run_pipeline(
             print(f"Skipping lilypond (exists): {paths.output_path}", file=sys.stderr)
         else:
             print(f"Step 3: Translating {len(chunks)} chunk(s) to LilyPond...", file=sys.stderr)
-            sequence = _derive_sequence(paths.source_images or paths.work_dir)
-
             translate_all_chunks(
                 chunks,
                 config,
                 paths.lilypond_chunks_dir,
                 paths.output_path,
                 title=song_title,
-                source=str(paths.work_dir),
-                sequence=sequence,
             )
             print(f"  → {paths.output_path}", file=sys.stderr)
 

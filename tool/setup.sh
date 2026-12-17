@@ -26,5 +26,6 @@ fi
 
 echo ""
 echo "Setup complete."
-echo "  1. Put your MIDI file in output/<Song Title>/ (e.g. output/My Song/My Song.mid)"
-echo "  2. Run: uv run midi2ly \"Song Title\""
+echo "  1. Put input files in sheet/<Piece>/ (e.g. sheet/My Song/My Song.mid)"
+echo "  2. Run a tool, e.g.: uv run midi2ly \"My Song\" or uv run ly2music \"My Song\""
+

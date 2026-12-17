@@ -224,22 +224,11 @@ def process_page(
     return PageResult(clean=clean, report=report)
 
 
-def _backup_raw(source: PageSource) -> None:
-    """Move a first-run raw into original/ under its original name,
-    overwriting any same-named file already preserved there."""
-    backup = source.backup_path
-    assert backup is not None
-    backup.parent.mkdir(parents=True, exist_ok=True)
-    os.replace(source.raw_path, backup)
-    source.raw_path = backup
-    source.backup_path = None
-
-
 def _outputs(paths: ScanPaths, source: PageSource) -> dict[str, str]:
     """Report paths relative to the work dir (POSIX style)."""
     return {
         "processed": source.processed_path.relative_to(paths.work_dir).as_posix(),
-        "original": source.raw_path.relative_to(paths.work_dir).as_posix(),
+        "source": source.raw_path.name,
     }
 
 
@@ -266,14 +255,15 @@ def run_pipeline(
     paths: ScanPaths,
     options: PrepOptions | None = None,
 ) -> ScanPaths:
-    """Clean every raw page in the work directory, in place."""
+    """Clean every selected raw page into the tool work directory."""
     options = options or PrepOptions()
-    sources = discover_page_sources(paths.work_dir)
+    sources = discover_page_sources(paths.source_images, paths.work_dir)
     if not sources:
         raise FileNotFoundError(
-            f"No sheet music images found in {paths.work_dir}. "
+            f"No sheet music images found in {paths.piece_dir}. "
             f"Supported formats: {', '.join(sorted(IMAGE_EXTENSIONS))}"
         )
+    paths.work_dir.mkdir(parents=True, exist_ok=True)
 
     total = len(sources)
     reports: list[PageReport] = []
@@ -282,12 +272,12 @@ def run_pipeline(
     for idx, source in enumerate(sources, start=1):
         for stray in source.strays:
             print(
-                f"Page {idx}/{total} ({source.stem}): stray file {stray.name} left "
-                "untouched; remove it so image2ly does not pick it up",
+                f"Page {idx}/{total} ({source.stem}): duplicate input {stray.name} "
+                "left untouched",
                 file=sys.stderr,
             )
 
-        if options.resume and source.settled and source.processed_path.exists():
+        if options.resume and source.processed_path.exists():
             print(
                 f"Skipping page {idx}/{total} (exists): {source.processed_path.name}",
                 file=sys.stderr,
@@ -307,12 +297,6 @@ def run_pipeline(
             f"Page {idx}/{total}: processing {source.raw_path.name}...",
             file=sys.stderr,
         )
-        if not source.settled:
-            _backup_raw(source)
-            print(
-                f"  raw kept as {source.raw_path.relative_to(paths.work_dir).as_posix()}",
-                file=sys.stderr,
-            )
 
         result = process_page(source.raw_path, idx, source.stem, options)
         enhance.save_image(result.clean, source.processed_path)
@@ -331,7 +315,7 @@ def run_pipeline(
 
     _write_report(paths, options, reports)
     print(
-        f"Done: {processed} page(s) cleaned in {paths.work_dir} "
+        f"Done: {processed} page(s) cleaned -> {paths.work_dir} "
         f"({total - processed} skipped)",
         file=sys.stderr,
     )
@@ -345,17 +329,24 @@ def _write_report(paths: ScanPaths, options: PrepOptions, reports: list[PageRepo
         "parameters": options.to_dict(),
         "pages": [r.to_dict() for r in reports],
     }
-    paths.scanprep_dir.mkdir(parents=True, exist_ok=True)
+    paths.report_path.parent.mkdir(parents=True, exist_ok=True)
     paths.report_path.write_text(
         json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8"
     )
 
 
-def run(target: str | Path, *, title: str | None = None, **option_overrides) -> ScanPaths:
+def run(
+    target: str | Path,
+    *,
+    title: str | None = None,
+    select: str | int | None = None,
+    **option_overrides,
+) -> ScanPaths:
     """Resolve a target and run the pipeline in one call."""
-    paths, _ = ScanPaths.from_target(target, title=title)
+    paths, _ = ScanPaths.from_target(target, title=title, select=select)
     unknown = set(option_overrides) - set(PrepOptions.__dataclass_fields__)
     if unknown:
         raise ValueError(f"Unknown options: {sorted(unknown)}")
     options = replace(PrepOptions(), **option_overrides)
     return run_pipeline(paths, options)
+

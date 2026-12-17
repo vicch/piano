@@ -178,7 +178,7 @@ def test_translate_chunk_and_all_chunks_deterministic(tmp_path):
     assert result_path.exists()
     content = result_path.read_text(encoding="utf-8")
     assert '#(define title      "OutputSong")' in content
-    assert '#(define source     "EveryonePiano 42")' in content
+    assert '#(define source     "output/OutputSong/OutputSong (EveryonePiano 42).mid")' in content
     assert "c'4 d'4 e'4 f'4" in content
     assert "g'1" in content
     assert (chunks_dir / "chunk_001.ly").exists()

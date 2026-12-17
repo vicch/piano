@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 
 from music2ly.config import Config
-from music2ly.lilypond import _derive_sequence, translate_all_chunks
+from music2ly.lilypond import translate_all_chunks
 from music2ly.models import ChunkInfo
 from music2ly.musicxml import chunk_musicxml
 
@@ -49,21 +49,21 @@ def run_pipeline(
     steps: set[str] | None = None,
     resume: bool = False,
 ) -> MidiPaths:
-    """Run the midi2ly pipeline: user-provided MIDI → MusicXML → LilyPond."""
+    """Run the midi2ly pipeline: user-provided MIDI â†’ MusicXML â†’ LilyPond."""
     if steps is None:
         steps = {"all"}
     song_title = title or paths.work_dir.name
 
-    # The MIDI input is the starting artifact of the project dir; re-discover
-    # it when not pinned so a re-run picks up a freshly dropped file.
+    # The MIDI input is an authoritative input in the piece directory;
+    # re-discover it when not pinned so a re-run picks up a fresh file.
     source_midi = paths.source_midi
     if source_midi is None or not source_midi.exists():
-        midis = find_input_midi_files(paths.work_dir)
+        midis = find_input_midi_files(paths.piece_dir)
         if len(midis) > 1:
             names = ", ".join(m.name for m in midis)
             raise ValueError(
-                f"Multiple MIDI files found in {paths.work_dir}: {names}. "
-                "Keep exactly one MIDI file per project directory."
+                f"Multiple MIDI files found in {paths.piece_dir}: {names}. "
+                "Select one with --select or pass the exact MIDI file."
             )
         source_midi = midis[0] if midis else None
         paths.source_midi = source_midi
@@ -72,17 +72,9 @@ def run_pipeline(
     if _should_run("musicxml", steps):
         if source_midi is None or not source_midi.exists():
             raise FileNotFoundError(
-                f"No MIDI file found in {paths.work_dir}. "
+                f"No MIDI file found in {paths.piece_dir}. "
                 f"Put a MIDI file ({', '.join(sorted(MIDI_EXTENSIONS))}) there, or pass its path."
             )
-
-        # Ensure a source MIDI outside work_dir is copied into work_dir
-        if source_midi.parent.resolve() != paths.work_dir.resolve():
-            dest = paths.work_dir / source_midi.name
-            if not dest.exists():
-                shutil.copy2(source_midi, dest)
-            source_midi = dest
-            paths.source_midi = dest
 
         if resume and _artifact_exists(paths.musicxml_path) and paths.chunks_dir.exists():
             chunks = _load_chunks(paths.chunks_dir)
@@ -90,7 +82,7 @@ def run_pipeline(
                 print(f"Skipping musicxml (exists): {paths.musicxml_path}", file=sys.stderr)
 
         if not chunks:
-            print("Step 1: Structuring MIDI → MusicXML (MuseScore)...", file=sys.stderr)
+            print("Step 1: Structuring MIDI â†’ MusicXML (MuseScore)...", file=sys.stderr)
             result = midi_to_musicxml(
                 source_midi,
                 paths.musicxml_path,
@@ -107,7 +99,7 @@ def run_pipeline(
                 chunk_seconds=config.chunk_seconds,
             )
             print(
-                f"  → {paths.musicxml_path} "
+                f"  â†’ {paths.musicxml_path} "
                 f"({result.measure_count} measures, {len(chunks)} chunk(s))",
                 file=sys.stderr,
             )
@@ -122,17 +114,13 @@ def run_pipeline(
             print(f"Skipping lilypond (exists): {paths.output_path}", file=sys.stderr)
         else:
             print(f"Step 2: Translating {len(chunks)} chunk(s) to LilyPond...", file=sys.stderr)
-            sequence = _derive_sequence(paths.source_midi or paths.work_dir)
-
             translate_all_chunks(
                 chunks,
                 config,
                 paths.lilypond_chunks_dir,
                 paths.output_path,
                 title=song_title,
-                source=str(paths.source_midi or paths.work_dir),
-                sequence=sequence,
             )
-            print(f"  → {paths.output_path}", file=sys.stderr)
+            print(f"  â†’ {paths.output_path}", file=sys.stderr)
 
     return paths

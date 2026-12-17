@@ -1,36 +1,40 @@
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+import re
+from dataclasses import dataclass
 from pathlib import Path
 
-from ly2music.models import find_files, natural_sort_key
+from ly2music.models import find_files
+from music2ly.targets import (
+    TargetCandidate,
+    resolve_target_path,
+    select_candidate,
+    target_key_for,
+)
 
 MIDI_EXTENSIONS = {".mid", ".midi"}
 LY_EXTENSIONS = {".ly"}
-# A bare name or a path that does not exist is also looked up under these roots.
-SEARCH_ROOTS = (
-    Path("."),
-    Path("sheet"),
-    Path("output"),
-    Path("../sheet"),
-)
 
 
 @dataclass
 class PiecePaths:
     """Inputs and artifacts of one piece.
 
-    work_dir holds every artifact:
-        <title>.expressive.mid   # performance (perform)
-        <title>.wav               # rendered audio (render)
-        <title>.mp3               # final encoding (encode)
+    The piece directory holds the authoritative read-only inputs; every
+    generated artifact lives under ``<piece_dir>/<target>/`` (a sibling
+    directory named after the opaque target stem):
+        <target>.expressive.mid   # performance (perform)
+        <target>.wav              # rendered audio (render)
+        <target>.mp3              # final encoding (encode)
     """
 
+    piece_dir: Path
     work_dir: Path
     title: str
     midi_path: Path
     ly_path: Path | None
     stem: str = ""
+    target_key: str = ""
 
     @property
     def expressive_midi(self) -> Path:
@@ -53,58 +57,6 @@ class PiecePaths:
         }
 
 
-def resolve_target(
-    target: str | Path,
-    *,
-    title: str | None = None,
-    output_root: Path = Path("output"),
-) -> PiecePaths:
-    """Resolve a piece directory, MIDI file, or bare name into its paths."""
-    target = str(target).strip().strip('"').strip("/")
-    if not target:
-        raise ValueError("Target must not be empty")
-
-    candidates = [Path(target)] + [root / target for root in SEARCH_ROOTS]
-    directory = next((c for c in candidates if c.is_dir()), None)
-    midi_file = next(
-        (c for c in candidates if c.is_file() and c.suffix.lower() in MIDI_EXTENSIONS),
-        None,
-    )
-
-    if directory is not None:
-        midis = find_files(directory, MIDI_EXTENSIONS)
-        if not midis:
-            raise ValueError(
-                f"No MIDI file found in {directory.resolve()}. Compile the LilyPond "
-                "score first (lilypond <score>.ly) to produce one."
-            )
-        ly_files = find_files(directory, LY_EXTENSIONS)
-        song_title = title or directory.name
-    elif midi_file is not None:
-        midis = [midi_file]
-        ly_files = find_files(midi_file.parent, LY_EXTENSIONS)
-        song_title = title or midi_file.stem.split(" (")[0].strip() or midi_file.stem
-    else:
-        searched = ", ".join(str(c) for c in candidates[:2])
-        raise ValueError(
-            f"Piece not found: {target!r} (looked at {searched}, sheet/, output/)"
-        )
-
-    midi_path = _pick_midi(midis, ly_files)
-    ly_path = _matching_ly(midi_path, ly_files)
-    return _build(midi_path, ly_path, song_title, output_root)
-
-
-def _pick_midi(midis: list[Path], ly_files: list[Path]) -> Path:
-    if len(midis) > 1:
-        paired = [m for m in midis if _matching_ly(m, ly_files) is not None]
-        if len(paired) == 1:
-            return paired[0]
-        names = ", ".join(m.name for m in midis)
-        raise ValueError(f"Multiple MIDI files found: {names}. Keep exactly one per piece.")
-    return midis[0]
-
-
 def _matching_ly(midi: Path, ly_files: list[Path]) -> Path | None:
     for ly in ly_files:
         if ly.stem == midi.stem:
@@ -112,24 +64,87 @@ def _matching_ly(midi: Path, ly_files: list[Path]) -> Path | None:
     return ly_files[0] if len(ly_files) == 1 else None
 
 
-def _build(
-    midi_path: Path, ly_path: Path | None, title: str, output_root: Path
+def _candidate_for(midi: Path, ly_files: list[Path]) -> TargetCandidate:
+    ly = _matching_ly(midi, ly_files)
+    detail = ".mid, .ly" if ly else ".mid"
+    aliases = (midi.name, midi.stem)
+    if ly is not None:
+        aliases += (ly.name, ly.stem)
+    return TargetCandidate(
+        key=target_key_for(midi.stem, midi.stem),
+        label=midi.stem,
+        detail=detail,
+        files=[midi] + ([ly] if ly else []),
+        aliases=aliases,
+    )
+
+
+def resolve_target(
+    target: str | Path,
+    *,
+    title: str | None = None,
+    select: str | int | None = None,
 ) -> PiecePaths:
-    basename = _safe_name(title)
+    """Resolve a piece directory, MIDI/LilyPond file, or bare name into paths."""
+    piece_dir, explicit_file = resolve_target_path(target)
+    ly_files = find_files(piece_dir, LY_EXTENSIONS)
+
+    if explicit_file is not None:
+        suffix = explicit_file.suffix.lower()
+        if suffix in MIDI_EXTENSIONS:
+            midi_path = explicit_file
+            matched_ly = _matching_ly(midi_path, ly_files) if ly_files else None
+        elif suffix in LY_EXTENSIONS:
+            midis = [
+                m for m in find_files(piece_dir, MIDI_EXTENSIONS)
+                if m.stem == explicit_file.stem
+            ]
+            if not midis:
+                raise ValueError(
+                    f"No MIDI file found next to {explicit_file.name} in {piece_dir}"
+                )
+            midi_path = midis[0]
+            matched_ly = explicit_file
+        else:
+            raise ValueError(
+                f"Unsupported target file: {explicit_file.name} "
+                f"(expected a MIDI or LilyPond file)"
+            )
+        target_key = target_key_for(midi_path.stem, midi_path.stem)
+    else:
+        midis = find_files(piece_dir, MIDI_EXTENSIONS)
+        if not midis:
+            raise ValueError(
+                f"No MIDI file found in {piece_dir.resolve()}. Compile the LilyPond "
+                "score first (lilypond <score>.ly) to produce one."
+            )
+        candidates = [_candidate_for(midi, ly_files) for midi in midis]
+        selected = select_candidate(
+            candidates,
+            select=select,
+            location=piece_dir,
+            noun="targets",
+        )
+        midi_path = selected.files[0]
+        matched_ly = selected.files[1] if len(selected.files) > 1 else None
+        target_key = selected.key
+
+    song_title = title or target_key
+    basename = _safe_name(song_title)
     if not basename:
         raise ValueError("Title must contain at least one usable character")
-    work_dir = (output_root / basename).resolve()
+    work_dir = (piece_dir / target_key).resolve()
     return PiecePaths(
+        piece_dir=piece_dir,
         work_dir=work_dir,
-        title=title,
+        title=song_title,
         midi_path=midi_path.resolve(),
-        ly_path=ly_path.resolve() if ly_path else None,
+        ly_path=matched_ly.resolve() if matched_ly else None,
         stem=basename,
+        target_key=target_key,
     )
 
 
 def _safe_name(title: str) -> str:
-    import re
-
     name = re.sub(r'[/\\:\0<>"|?*]', "", title.strip())
     return name.strip(". ")

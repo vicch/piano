@@ -96,9 +96,11 @@ def test_cli_parser_rejects_unknown_steps():
 
 def test_run_pipeline_end_to_end(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    work_dir = tmp_path / "output" / "Moonlight"
+    piece_dir = tmp_path / "sheet" / "Moonlight"
+    piece_dir.mkdir(parents=True)
+    work_dir = piece_dir / "Moonlight"
     work_dir.mkdir(parents=True)
-    (work_dir / "Moonlight.mid").write_text("fake midi")
+    (piece_dir / "Moonlight.mid").write_text("fake midi")
 
     monkeypatch.setattr(
         "midi2ly.pipeline.midi_to_musicxml", _mock_structure_factory()
@@ -116,7 +118,7 @@ def test_run_pipeline_end_to_end(tmp_path, monkeypatch):
     assert "% Title: Moonlight" in (work_dir / "Moonlight.ly").read_text(encoding="utf-8")
 
 
-def test_run_pipeline_copies_external_midi_into_work_dir(tmp_path, monkeypatch):
+def test_run_pipeline_reads_external_midi_in_place(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     midi_file = tmp_path / "downloads" / "My Song.mid"
     midi_file.parent.mkdir(parents=True)
@@ -132,18 +134,20 @@ def test_run_pipeline_copies_external_midi_into_work_dir(tmp_path, monkeypatch):
 
     run_pipeline(paths, config, title=title)
 
-    work_dir = (tmp_path / "output" / "My Song").resolve()
-    assert (work_dir / "My Song.mid").exists()
-    assert (work_dir / "My Song.mid").read_text() == "fake midi"
+    work_dir = (tmp_path / "downloads" / "My Song").resolve()
+    assert midi_file.read_text() == "fake midi"
+    assert not (work_dir / "My Song.mid").exists()
     assert (work_dir / "structured.musicxml").exists()
     assert (work_dir / "My Song.ly").exists()
 
 
 def test_run_pipeline_resume_skips_existing(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    work_dir = tmp_path / "output" / "ResumeTest"
+    piece_dir = tmp_path / "sheet" / "ResumeTest"
+    piece_dir.mkdir(parents=True)
+    work_dir = piece_dir / "ResumeTest"
     work_dir.mkdir(parents=True)
-    (work_dir / "ResumeTest.mid").write_text("fake midi")
+    (piece_dir / "ResumeTest.mid").write_text("fake midi")
 
     structure_calls: list[str] = []
     monkeypatch.setattr(
@@ -167,7 +171,7 @@ def test_run_pipeline_resume_skips_existing(tmp_path, monkeypatch):
 
 def test_run_pipeline_no_midi_raises(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    work_dir = tmp_path / "output" / "Empty"
+    work_dir = tmp_path / "sheet" / "Empty"
     work_dir.mkdir(parents=True)
 
     paths, title = MidiPaths.from_target("Empty")
@@ -179,9 +183,11 @@ def test_run_pipeline_no_midi_raises(tmp_path, monkeypatch):
 
 def test_main_cli(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    work_dir = tmp_path / "output" / "CliSong"
+    piece_dir = tmp_path / "sheet" / "CliSong"
+    piece_dir.mkdir(parents=True)
+    work_dir = piece_dir / "CliSong"
     work_dir.mkdir(parents=True)
-    (work_dir / "CliSong.mid").write_text("fake midi")
+    (piece_dir / "CliSong.mid").write_text("fake midi")
 
     monkeypatch.setattr(
         "midi2ly.pipeline.midi_to_musicxml", _mock_structure_factory()
@@ -226,9 +232,11 @@ def test_mscore_command_includes_ops_flag(tmp_path):
 
 def test_run_pipeline_passes_midi_ops_file(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    work_dir = tmp_path / "output" / "OpsSong"
+    piece_dir = tmp_path / "sheet" / "OpsSong"
+    piece_dir.mkdir(parents=True)
+    work_dir = piece_dir / "OpsSong"
     work_dir.mkdir(parents=True)
-    (work_dir / "OpsSong.mid").write_text("fake midi")
+    (piece_dir / "OpsSong.mid").write_text("fake midi")
 
     ops_files: list = []
     monkeypatch.setattr(
@@ -276,3 +284,6 @@ def test_config_load_midi_ops_env(monkeypatch):
     config = Config.load(midi_measures_2x_less=False)
     assert config.midi_ops_file is None
     assert config.midi_measures_2x_less is False
+
+
+

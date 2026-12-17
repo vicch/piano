@@ -336,225 +336,150 @@ def test_restored_page_keeps_anti_aliased_edges(tmp_path):
     strict = process_page(src, 1, "aa", PrepOptions(binary_output=True))
     assert not set(np.unique(strict.clean[295:306, 100:300])) - {0, 255}
 
+# --- input discovery and pipeline -----------------------------------------
 
-# --- in-place pairing and pipeline -----------------------------------------
 
+def test_discover_page_sources_pairs_inputs_with_outputs(tmp_path):
+    piece = tmp_path / "sheet" / "Song"
+    piece.mkdir(parents=True)
+    save_scan(make_scan(), piece / "1.jpg")
+    save_scan(make_scan(), piece / "2.jpg")
+    work = piece / "scanprep" / "Song"
 
-def test_discover_pages_first_run(tmp_path):
-    work = tmp_path / "output" / "Song"
-    work.mkdir(parents=True)
-    save_scan(make_scan(), work / "1.jpg")
-    save_scan(make_scan(), work / "2.jpg")
-
-    sources = discover_page_sources(work)
+    sources = discover_page_sources(find_image_files(piece), work)
     assert [s.stem for s in sources] == ["1", "2"]
-    assert all(s.backup_path is not None for s in sources)
+    assert [s.raw_path.name for s in sources] == ["1.jpg", "2.jpg"]
+    assert all(s.raw_path.parent == piece for s in sources)
+    assert sources[0].processed_path == work / "1.png"
+    assert sources[0].strays == []
+
+
+def test_discover_page_sources_reports_duplicate_stem(tmp_path):
+    piece = tmp_path / "sheet" / "Song"
+    piece.mkdir(parents=True)
+    save_scan(make_scan(), piece / "1.jpg")
+    img = save_scan(make_scan(), piece / "1.png")
+    work = piece / "scanprep" / "Song"
+
+    sources = discover_page_sources(find_image_files(piece), work)
+    assert len(sources) == 1
     assert sources[0].raw_path.name == "1.jpg"
-    assert sources[0].backup_path == work / "original" / "1.jpg"  # kept as-is
-    assert sources[0].processed_path.name == "1.png"
+    assert sources[0].strays == [img]
 
 
-def test_discover_pages_rerun_uses_original_dir(tmp_path):
-    work = tmp_path / "output" / "Song"
-    work.mkdir(parents=True)
-    save_scan(make_scan(), work / "original" / "1.jpg")
-    save_scan(make_scan(), work / "1.png")
+def test_scan_paths_select_from_multiple_page_sets(tmp_path):
+    piece = tmp_path / "sheet" / "sample"
+    piece.mkdir(parents=True)
+    save_scan(make_scan(), piece / "v1 1.png")
+    save_scan(make_scan(), piece / "v1 2.png")
+    save_scan(make_scan(), piece / "v2 1.png")
 
-    sources = discover_page_sources(work)
-    assert len(sources) == 1
-    assert sources[0].raw_path == work / "original" / "1.jpg"
-    assert sources[0].backup_path is None  # already preserved
-    assert sources[0].processed_path.name == "1.png"
+    with pytest.raises(ValueError, match="Multiple page sets found"):
+        ScanPaths.from_target(piece)
 
-
-def test_discover_pages_legacy_backup_migrates(tmp_path):
-    """Legacy top-level "1 (original).jpg" is still a raw; it migrates into
-    original/ under its original name."""
-    work = tmp_path / "output" / "Song"
-    work.mkdir(parents=True)
-    save_scan(make_scan(), work / "1 (original).jpg")
-    save_scan(make_scan(), work / "1.png")
-
-    sources = discover_page_sources(work)
-    assert len(sources) == 1
-    assert sources[0].raw_path.name == "1 (original).jpg"
-    assert sources[0].backup_path == work / "original" / "1.jpg"
-    assert sources[0].processed_path.name == "1.png"
+    paths, title = ScanPaths.from_target(piece, select="v2")
+    assert title == "v2"
+    assert paths.piece_dir == piece.resolve()
+    assert paths.work_dir == (piece / "v2").resolve()
+    assert [p.name for p in paths.source_images] == ["v2 1.png"]
+    assert not paths.work_dir.exists()
 
 
-def test_discover_pages_orphan_backup_still_processed(tmp_path):
-    work = tmp_path / "output" / "Song"
-    work.mkdir(parents=True)
-    save_scan(make_scan(), work / "2 (original).jpg")
-
-    sources = discover_page_sources(work)
-    assert [s.stem for s in sources] == ["2"]
-    assert sources[0].processed_path.name == "2.png"
-
-
-def test_discover_pages_reports_stray_duplicate(tmp_path):
-    work = tmp_path / "output" / "Song"
-    work.mkdir(parents=True)
-    save_scan(make_scan(), work / "1 (original).jpg")
-    save_scan(make_scan(), work / "1.png")  # processed page (expected, not a stray)
-    save_scan(make_scan(), work / "1.jpg")  # stray duplicate next to its backup
-
-    sources = discover_page_sources(work)
-    assert len(sources) == 1
-    assert [p.name for p in sources[0].strays] == ["1.jpg"]
-    assert sources[0].raw_path.name == "1 (original).jpg"
-
-
-def test_discover_pages_prefers_output_named_raw(tmp_path):
-    """A fresh raw already named like the processed page must be moved aside,
-    never silently overwritten by the cleaned page."""
-    work = tmp_path / "output" / "Song"
-    work.mkdir(parents=True)
-    save_scan(make_scan(), work / "1.png")  # would collide with the output
-    save_scan(make_scan(), work / "1.jpg")  # second raw, becomes a stray
-
-    sources = discover_page_sources(work)
-    assert len(sources) == 1
-    assert sources[0].raw_path.name == "1.png"
-    assert sources[0].backup_path == work / "original" / "1.png"  # kept as-is
-    assert [p.name for p in sources[0].strays] == ["1.jpg"]
-
-
-def test_run_pipeline_in_place_end_to_end(tmp_path, monkeypatch):
+def test_run_pipeline_end_to_end(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    work = tmp_path / "output" / "Adaptive Test"
-    work.mkdir(parents=True)
-    save_scan(make_scan(paper_low=180, paper_high=240, specks=300), work / "1.jpg")
-    save_scan(make_scan(paper_low=190, paper_high=245), work / "2.jpg")
+    piece = tmp_path / "sheet" / "Adaptive Test"
+    piece.mkdir(parents=True)
+    save_scan(make_scan(paper_low=180, paper_high=240, specks=300), piece / "1.jpg")
+    save_scan(make_scan(paper_low=190, paper_high=245), piece / "2.jpg")
+    raw_bytes = (piece / "1.jpg").read_bytes()
 
     paths, title = ScanPaths.from_target("Adaptive Test")
     assert title == "Adaptive Test"
+    work = paths.work_dir
+    assert work == (piece / "Adaptive Test").resolve()
 
     run_pipeline(paths, PrepOptions())
 
-    # Originals preserved as-is in original/; processed pages keep the stems.
-    assert (work / "original" / "1.jpg").exists()
-    assert (work / "original" / "2.jpg").exists()
-    assert not (work / "1.jpg").exists()
+    # Authoritative raw inputs stay untouched in the piece directory.
+    assert sorted(p.name for p in piece.iterdir()) == ["1.jpg", "2.jpg", "Adaptive Test"]
+    assert (piece / "1.jpg").read_bytes() == raw_bytes
+
+    # Cleaned pages and QC artifacts live under <piece>/scanprep/<target>/.
     assert (work / "1.png").exists()
     assert (work / "2.png").exists()
-    assert not (work / "binary").exists()  # no side artifacts anymore
-    assert (work / "scanprep" / "preview.png").exists()
+    assert (work / "preview.png").exists()
 
-    # Cleaned pages: solid dark ink on pure white paper (anti-aliased
-    # edges by default - the smooth scanned-page look).
     for page in ("1.png", "2.png"):
         restored = np.array(Image.open(work / page))
         assert restored.max() == 255
         assert restored.min() < 80
 
-    report = json.loads((work / "scanprep" / "scanprep.json").read_text(encoding="utf-8"))
+    report = json.loads((work / "scanprep.json").read_text(encoding="utf-8"))
     assert report["tool"] == "scanprep"
     assert len(report["pages"]) == 2
     assert report["pages"][0]["stem"] == "1"
     assert report["pages"][0]["staff_space_px"] == 12
     assert report["pages"][0]["outputs"] == {
         "processed": "1.png",
-        "original": "original/1.jpg",
+        "source": "1.jpg",
     }
     assert report["parameters"]["background_method"] == "morph"
 
 
-def test_run_pipeline_feeds_image2ly_smoothly(tmp_path, monkeypatch):
-    """The chaining contract: image2ly on the same dir sees exactly the
-    cleaned pages, in natural page order, and nothing else."""
-    monkeypatch.chdir(tmp_path)
-    work = tmp_path / "output" / "Chained"
-    work.mkdir(parents=True)
-    save_scan(make_scan(), work / "1.jpg")
-    save_scan(make_scan(), work / "2.jpg")
-    save_scan(make_scan(), work / "10.jpg")
-
-    run_pipeline(ScanPaths.for_work_dir(work), PrepOptions())
-
-    assert [p.name for p in find_image_files(work)] == ["1.png", "2.png", "10.png"]
-
-    ipaths, ititle = ImagePaths.from_target("Chained")
-    assert ititle == "Chained"
-    assert [p.name for p in ipaths.source_images] == ["1.png", "2.png", "10.png"]
-    assert ipaths.work_dir == work.resolve()
-
-
 def test_run_pipeline_idempotent_rerun(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    work = tmp_path / "output" / "Idem"
-    work.mkdir(parents=True)
-    save_scan(make_scan(paper_low=180, paper_high=240), work / "1.jpg")
+    piece = tmp_path / "sheet" / "Idem"
+    piece.mkdir(parents=True)
+    save_scan(make_scan(paper_low=180, paper_high=240), piece / "1.jpg")
 
-    paths = ScanPaths.for_work_dir(work)
+    paths, _ = ScanPaths.from_target("Idem")
     run_pipeline(paths, PrepOptions())
-    first_mtime = (work / "1.png").stat().st_mtime_ns
+    first_mtime = (paths.work_dir / "1.png").stat().st_mtime_ns
 
     run_pipeline(paths, PrepOptions())  # re-run without --resume re-processes
 
-    # Raw never gets double-moved; processed page regenerated from the raw.
-    assert (work / "original" / "1.jpg").exists()
-    assert [f.name for f in (work / "original").iterdir()] == ["1.jpg"]
-    assert (work / "1.png").exists()
-    assert not (work / "1.jpg").exists()
-
-
-def test_run_pipeline_overwrites_existing_original(tmp_path, monkeypatch):
-    """A same-named raw already in original/ is overwritten, not an error."""
-    monkeypatch.chdir(tmp_path)
-    work = tmp_path / "output" / "Overwrite"
-    work.mkdir(parents=True)
-    save_scan(make_scan(), work / "1.jpg")
-    stale = np.full((21, 13), 200, dtype=np.uint8)
-    save_scan(stale, work / "original" / "1.jpg")  # leftover from an earlier run
-
-    paths, _ = ScanPaths.from_target("Overwrite")
-    run_pipeline(paths, PrepOptions())
-
-    kept = np.array(Image.open(work / "original" / "1.jpg"))
-    assert kept.shape == (600, 400)  # the new raw replaced the stale one
-    assert [f.name for f in (work / "original").iterdir()] == ["1.jpg"]
-    assert (work / "1.png").exists()
+    assert sorted(p.name for p in piece.iterdir()) == ["1.jpg", "Idem"]
+    assert (paths.work_dir / "1.png").exists()
+    assert (paths.work_dir / "1.png").stat().st_mtime_ns >= first_mtime
 
 
 def test_run_pipeline_resume_skips_cleaned(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    work = tmp_path / "output" / "Resume"
-    work.mkdir(parents=True)
-    save_scan(make_scan(), work / "1.jpg")
-    save_scan(make_scan(), work / "2.jpg")
+    piece = tmp_path / "sheet" / "Resume"
+    piece.mkdir(parents=True)
+    save_scan(make_scan(), piece / "1.jpg")
+    save_scan(make_scan(), piece / "2.jpg")
 
-    paths = ScanPaths.for_work_dir(work)
+    paths, _ = ScanPaths.from_target("Resume")
     run_pipeline(paths, PrepOptions())
 
     # Replace page 1 with a sentinel; resume must not overwrite it.
     sentinel = np.full((31, 41), 7, dtype=np.uint8)
-    Image.fromarray(sentinel).save(work / "1.png")
+    Image.fromarray(sentinel).save(paths.work_dir / "1.png")
 
     run_pipeline(paths, PrepOptions(resume=True))
-    restored = np.array(Image.open(work / "1.png"))
+    restored = np.array(Image.open(paths.work_dir / "1.png"))
     assert restored.shape == (31, 41)
     assert (restored == 7).all()
 
 
-def test_run_pipeline_resume_processes_fresh_raw(tmp_path, monkeypatch):
+def test_run_pipeline_resume_processes_first_run(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    work = tmp_path / "output" / "Fresh"
-    work.mkdir(parents=True)
-    save_scan(make_scan(), work / "1.jpg")
+    piece = tmp_path / "sheet" / "Fresh"
+    piece.mkdir(parents=True)
+    save_scan(make_scan(), piece / "1.jpg")
 
-    paths = ScanPaths.for_work_dir(work)
+    paths, _ = ScanPaths.from_target("Fresh")
     run_pipeline(paths, PrepOptions(resume=True))
 
-    # A fresh raw is not preserved yet: resume must not skip the move+clean.
-    assert (work / "original" / "1.jpg").exists()
-    assert (work / "1.png").exists()
+    assert (paths.work_dir / "1.png").exists()
+    assert (piece / "1.jpg").exists()
 
 
 def test_run_pipeline_no_images_raises(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    work = tmp_path / "output" / "Empty"
-    work.mkdir(parents=True)
+    piece = tmp_path / "sheet" / "Empty"
+    piece.mkdir(parents=True)
     paths, _ = ScanPaths.from_target("Empty")
     with pytest.raises(FileNotFoundError, match="No sheet music images found"):
         run_pipeline(paths, PrepOptions())
@@ -562,12 +487,12 @@ def test_run_pipeline_no_images_raises(tmp_path, monkeypatch):
 
 def test_run_pipeline_reports_warnings(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    work = tmp_path / "output" / "Warny"
-    work.mkdir(parents=True)
+    piece = tmp_path / "sheet" / "Warny"
+    piece.mkdir(parents=True)
     dark_border = make_scan()
     dark_border[:8, :] = 30
     dark_border[-8:, :] = 30
-    save_scan(dark_border, work / "1.png")
+    save_scan(dark_border, piece / "1.png")
 
     paths, _ = ScanPaths.from_target("Warny")
     run_pipeline(paths, PrepOptions())
@@ -579,30 +504,18 @@ def test_run_pipeline_reports_warnings(tmp_path, monkeypatch):
 # --- target resolution ------------------------------------------------------
 
 
-def test_scan_paths_from_single_file_copies_raw(tmp_path, monkeypatch):
+def test_scan_paths_from_single_file_reads_in_place(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     src = save_scan(make_scan(), tmp_path / "raw" / "Innocent 1.jpg")
     paths, title = ScanPaths.from_target(src)
     assert title == "Innocent 1"
-    assert paths.work_dir == (tmp_path / "output" / "Innocent 1").resolve()
-    assert (paths.work_dir / "Innocent 1.jpg").exists()  # copied in like image2ly
-    assert paths.original_dir == paths.work_dir / "original"
-    assert paths.report_path == paths.scanprep_dir / "scanprep.json"
-
-    # Re-resolving after the stem is settled must not re-copy the raw.
-    # (A preserved raw in original/ counts as settled; so does a legacy
-    # "(original)" backup.)
-    save_scan(make_scan(), paths.original_dir / "Innocent 1.jpg")
-    (paths.work_dir / "Innocent 1.jpg").unlink()
-    save_scan(make_scan(), paths.work_dir / "Innocent 1.png")
-    ScanPaths.from_target(src)
-    assert not (paths.work_dir / "Innocent 1.jpg").exists()
-
-    (paths.original_dir / "Innocent 1.jpg").rename(
-        paths.work_dir / "Innocent 1 (original).jpg"
-    )
-    ScanPaths.from_target(src)
-    assert not (paths.work_dir / "Innocent 1.jpg").exists()
+    assert paths.piece_dir == (tmp_path / "raw").resolve()
+    assert paths.work_dir == (tmp_path / "raw" / "Innocent 1").resolve()
+    assert paths.source_images == [src.resolve()]
+    assert paths.report_path == paths.work_dir / "scanprep.json"
+    assert paths.preview_path == paths.work_dir / "preview.png"
+    assert src.exists()
+    assert not paths.work_dir.exists()
 
 
 def test_scan_paths_from_directory_with_title_override(tmp_path):
@@ -611,8 +524,9 @@ def test_scan_paths_from_directory_with_title_override(tmp_path):
     save_scan(make_scan(), work / "a.png")
     paths, title = ScanPaths.from_target(work, title="Custom Title")
     assert title == "Custom Title"
-    assert paths.work_dir == work.resolve()
-    assert paths.preview_path == work / "scanprep" / "preview.png"
+    assert paths.piece_dir == work.resolve()
+    assert paths.work_dir == (work / "a").resolve()
+    assert paths.preview_path == paths.work_dir / "preview.png"
 
 
 # --- CLI --------------------------------------------------------------------
@@ -622,6 +536,7 @@ def test_cli_parser_defaults():
     parser = build_parser()
     args = parser.parse_args(["Some Song"])
     assert args.title is None
+    assert args.select is None
     assert args.no_deskew is False
     assert args.max_skew == 3.0
     assert args.background_method == "morph"
@@ -645,6 +560,7 @@ def test_cli_parser_custom_options():
         [
             "path/to/scans",
             "--title", "T",
+            "--select", "v2",
             "--no-deskew",
             "--background-method", "morph",
             "--background-scale", "6",
@@ -661,6 +577,7 @@ def test_cli_parser_custom_options():
         ]
     )
     assert args.title == "T"
+    assert args.select == "v2"
     assert args.no_deskew is True
     assert args.background_method == "morph"
     assert args.background_scale == 6.0
@@ -678,23 +595,25 @@ def test_cli_parser_custom_options():
 
 def test_cli_main_end_to_end(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    work = tmp_path / "output" / "CliScan"
-    work.mkdir(parents=True)
-    save_scan(make_scan(paper_low=170, paper_high=240), work / "page1.png")
+    piece = tmp_path / "sheet" / "CliScan"
+    piece.mkdir(parents=True)
+    save_scan(make_scan(paper_low=170, paper_high=240), piece / "page1.png")
+    raw_bytes = (piece / "page1.png").read_bytes()
 
     exit_code = main(["CliScan"])
     assert exit_code == 0
+    work = piece / "page"
     assert (work / "page1.png").exists()
-    assert (work / "original" / "page1.png").exists()
+    assert (piece / "page1.png").read_bytes() == raw_bytes
     restored = np.array(Image.open(work / "page1.png"))
-    assert restored.max() == 255 and restored.min() < 80  # restored page
-    assert (work / "scanprep" / "scanprep.json").exists()
-    # image2ly chaining: only the cleaned page remains in the listing
-    assert [p.name for p in find_image_files(work)] == ["page1.png"]
+    assert restored.max() == 255 and restored.min() < 80
+    assert (work / "scanprep.json").exists()
 
 
 def test_cli_main_no_images_fails(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    (tmp_path / "output" / "Nothing").mkdir(parents=True)
+    (tmp_path / "sheet" / "Nothing").mkdir(parents=True)
     exit_code = main(["Nothing"])
     assert exit_code == 1
+
+

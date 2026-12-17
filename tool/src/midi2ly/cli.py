@@ -28,13 +28,18 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "target",
-        help="Directory containing a MIDI file (e.g. 'Foo Bar' for ./output/Foo Bar, or path/to/dir), or path to a .mid/.midi file",
+        help="Piece directory under sheet/ containing a MIDI file, or path to a .mid/.midi file",
     )
     parser.add_argument(
         "--title",
         "-t",
         default=None,
-        help="Song title (default: derived from target directory or MIDI file name); artifacts and score go in that directory",
+        help="Song title override (default: opaque target name, e.g. MIDI file stem)",
+    )
+    parser.add_argument(
+        "--select",
+        default=None,
+        help="Target name, stem, or 1-based index when a piece has multiple MIDI inputs",
     )
     parser.add_argument(
         "--chunk-seconds",
@@ -89,9 +94,10 @@ def main(argv: list[str] | None = None) -> int:
         midi_measures_2x_less=args.midi_measures_2x_less,
     )
 
-    paths, title = MidiPaths.from_target(args.target, title=args.title)
-
     try:
+        paths, title = MidiPaths.from_target(
+            args.target, title=args.title, select=args.select
+        )
         run_pipeline(
             paths,
             config,

@@ -29,12 +29,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "target",
-        help="Piece directory with a .mid and .ly (e.g. \"sheet/Minuet in G\"), a .mid file, or a bare title",
+        help="Piece directory under sheet/ with a .mid and .ly, a .mid/.ly file, or a bare piece name",
     )
-    parser.add_argument("--title", "-t", default=None, help="Title (default: directory or MIDI file name)")
+    parser.add_argument("--title", "-t", default=None, help="Title override (default: opaque target name, e.g. MIDI file stem)")
+    parser.add_argument("--select", default=None, help="Target name, stem, or 1-based index when a piece has multiple inputs")
     parser.add_argument("--seed", type=int, default=None, help="Random seed of the performance (default: 1847)")
     parser.add_argument("--tempo", type=float, default=None, help="Base tempo in BPM, overriding the score's tempo marking")
-    parser.add_argument("--output", "-o", type=Path, default=Path("output"), help="Directory that receives <title>/ (default: output)")
     parser.add_argument("--steps", type=parse_steps, default={"all"}, help=f"Comma-separated steps to run, or 'all' (default). Steps: {', '.join(ALL_STEPS)}")
     parser.add_argument("--resume", action="store_true", help="Skip steps whose output artifacts already exist")
     parser.add_argument("--env-file", type=Path, default=None, help="Path to .env file (default: .env in current directory)")
@@ -47,7 +47,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.seed is not None:
         config.seed = args.seed
     try:
-        paths = resolve_target(args.target, title=args.title, output_root=args.output)
+        paths = resolve_target(args.target, title=args.title, select=args.select)
         run_pipeline(paths, config, steps=args.steps, resume=args.resume, tempo=args.tempo)
     except (FileNotFoundError, ValueError, RuntimeError, subprocess.CalledProcessError) as exc:
         print(f"Error: {exc}", file=sys.stderr)

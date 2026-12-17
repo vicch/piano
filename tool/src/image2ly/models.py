@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -12,25 +11,41 @@ from music2ly.models import (  # noqa: F401
     natural_sort_key,
     slugify_title,
 )
+from music2ly.targets import (
+    TargetCandidate,
+    group_image_pages,
+    resolve_target_path,
+    select_candidate,
+    target_key_for,
+)
+
+TOOL_NAME = "image2ly"
 
 
 @dataclass
 class ImagePaths:
-    """Artifact layout for the image2ly pipeline under a target directory (e.g. output/<title>/)."""
+    """Artifact layout for the image2ly pipeline.
 
+    Authoritative page images live in ``piece_dir``; every intermediate and
+    generated score goes under ``<piece_dir>/<target>/`` (a sibling directory
+    named after the opaque target stem).
+    """
+
+    piece_dir: Path
     work_dir: Path
     source_images: list[Path]
     musicxml_path: Path
     chunks_dir: Path
     lilypond_chunks_dir: Path
     output_path: Path
+    target_key: str = ""
 
     @property
     def source_image(self) -> Path:
         """Single image alias for backward compatibility."""
         if self.source_images:
             return self.source_images[0]
-        return self.work_dir / "source.png"
+        return self.piece_dir / "source.png"
 
     @property
     def page_musicxml_paths(self) -> list[Path]:
@@ -43,86 +58,52 @@ class ImagePaths:
         ]
 
     @classmethod
-    def resolve_target(
-        cls,
-        target: str | Path,
-        *,
-        title: str | None = None,
-        output_root: Path = Path("output"),
-    ) -> tuple[Path, str, list[Path]]:
-        """Resolve a target directory or file, song title, and source images."""
-        target_path = Path(target)
-
-        # 1. Target is an existing directory
-        if target_path.is_dir():
-            work_dir = target_path.resolve()
-            song_title = title or target_path.name
-            images = find_image_files(work_dir)
-            return work_dir, song_title, images
-
-        # 2. Target is an existing single image file
-        if target_path.is_file() and target_path.suffix.lower() in IMAGE_EXTENSIONS:
-            song_title = title or target_path.stem
-            basename = slugify_title(song_title)
-            # If the file is already in output_root/<basename>, use that as work_dir
-            if target_path.parent.name == basename or target_path.parent == (output_root / basename).resolve():
-                work_dir = target_path.parent.resolve()
-                images = find_image_files(work_dir) or [target_path.resolve()]
-            else:
-                work_dir = (output_root / basename).resolve()
-                work_dir.mkdir(parents=True, exist_ok=True)
-                images = [target_path.resolve()]
-            return work_dir, song_title, images
-
-        # 3. Target is a name/title or sub-dir relative to output_root
-        song_title = title or str(target)
-        basename = slugify_title(song_title)
-        sub_dir = (output_root / basename).resolve()
-        if not sub_dir.exists() and (output_root / str(target)).resolve().exists():
-            sub_dir = (output_root / str(target)).resolve()
-
-        sub_dir.mkdir(parents=True, exist_ok=True)
-        images = find_image_files(sub_dir)
-        return sub_dir, song_title, images
-
-    @classmethod
     def from_target(
         cls,
         target: str | Path,
         *,
         title: str | None = None,
-        output_root: Path = Path("output"),
+        select: str | int | None = None,
     ) -> tuple["ImagePaths", str]:
-        work_dir, song_title, images = cls.resolve_target(
-            target, title=title, output_root=output_root
-        )
+        piece_dir, explicit_file = resolve_target_path(target)
 
-        from music2ly.lilypond import _derive_sequence
-
-        # Extract sequence from song_title if present, or from images/work_dir
-        match = re.search(r"\(([^)]+)\)", song_title)
-        if match:
-            title_clean = song_title[:match.start()].strip()
-            sequence = match.group(1).strip()
+        if explicit_file is not None:
+            if explicit_file.suffix.lower() not in IMAGE_EXTENSIONS:
+                raise ValueError(
+                    f"Unsupported target file: {explicit_file.name} "
+                    "(expected an image file)"
+                )
+            images = [explicit_file]
+            target_key = target_key_for(explicit_file.stem, piece_dir.name)
         else:
-            title_clean = song_title.strip()
-            sequence = _derive_sequence(images or work_dir)
+            images = find_image_files(piece_dir)
+            if images:
+                candidates = group_image_pages(images, piece_dir)
+                selected = select_candidate(
+                    candidates,
+                    select=select,
+                    location=piece_dir,
+                    noun="page sets",
+                )
+                images = selected.files
+                target_key = selected.key
+            else:
+                target_key = target_key_for(piece_dir.name, piece_dir.name)
 
-        if sequence:
-            display_title = f"{title_clean} ({sequence})"
-        else:
-            display_title = title_clean
-
-        basename = slugify_title(display_title)
+        song_title = title or target_key
+        basename = slugify_title(song_title)
+        work_dir = (piece_dir / target_key).resolve()
         paths = cls(
+            piece_dir=piece_dir,
             work_dir=work_dir,
             source_images=images,
             musicxml_path=work_dir / "recognized.musicxml",
             chunks_dir=work_dir / "chunks",
             lilypond_chunks_dir=work_dir / "lilypond_chunks",
             output_path=work_dir / f"{basename}.ly",
+            target_key=target_key,
         )
-        return paths, title_clean
+        return paths, song_title
 
     @classmethod
     def from_title(
@@ -130,10 +111,10 @@ class ImagePaths:
         title: str,
         image_path: Path | None = None,
         *,
-        output_root: Path = Path("output"),
+        select: str | int | None = None,
     ) -> "ImagePaths":
         target = image_path if image_path is not None else title
-        paths, _ = cls.from_target(target, title=title, output_root=output_root)
+        paths, _ = cls.from_target(target, title=title, select=select)
         return paths
 
     @classmethod
@@ -142,6 +123,7 @@ class ImagePaths:
         directory: Path,
         *,
         title: str | None = None,
+        select: str | int | None = None,
     ) -> "ImagePaths":
-        paths, _ = cls.from_target(directory, title=title)
+        paths, _ = cls.from_target(directory, title=title, select=select)
         return paths

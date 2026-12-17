@@ -21,25 +21,29 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=(
             "Pre-process raw scanned sheet-music images (scans, photocopies, "
-            "photos) into clean, OMR-ready pages for image2ly. Processes in "
-            "place: raws are moved as-is into an 'original/' subdirectory and "
-            "cleaned pages are written as '<stem>.png', so image2ly picks up "
-            "exactly the cleaned pages. Kernel sizes and corrections adapt to "
-            "each page automatically."
+            "photos) into clean, OMR-ready pages for image2ly. Raw scans stay "
+            "untouched in the piece directory; cleaned pages and QC artifacts "
+            "are written under <name>/<target>/. Kernel sizes and "
+            "corrections adapt to each page automatically."
         ),
     )
     parser.add_argument(
         "target",
         help=(
-            "Directory of scan images, path to a scan image, or a song title "
-            "(resolved under ./output/<title>/ like image2ly)"
+            "Piece directory under sheet/ containing scan images, path to a "
+            "scan image, or a bare piece name"
         ),
     )
     parser.add_argument(
         "--title",
         "-t",
         default=None,
-        help="Song title (default: directory or file name); outputs go to that directory",
+        help="Song title override (default: opaque target name, e.g. page-set stem)",
+    )
+    parser.add_argument(
+        "--select",
+        default=None,
+        help="Page-set name, stem, or 1-based index when a piece has multiple page sets",
     )
     parser.add_argument(
         "--no-deskew",
@@ -125,7 +129,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--resume",
         action="store_true",
-        help="Skip pages already cleaned in place (raw backed up + page exists)",
+        help="Skip pages whose cleaned output already exists",
     )
     return parser
 
@@ -139,7 +143,9 @@ def main(argv: list[str] | None = None) -> int:
         # instead of a raw traceback at CLI startup.
         from scanprep.pipeline import PrepOptions, run_pipeline
 
-        paths, _title = ScanPaths.from_target(args.target, title=args.title)
+        paths, _title = ScanPaths.from_target(
+            args.target, title=args.title, select=args.select
+        )
         options = PrepOptions(
             deskew=not args.no_deskew,
             max_skew=args.max_skew,
@@ -174,3 +180,5 @@ def main(argv: list[str] | None = None) -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
+
+

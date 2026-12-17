@@ -81,10 +81,12 @@ def test_cli_parser_custom_options():
 
 def test_run_pipeline_multi_image_end_to_end(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    work_dir = tmp_path / "output" / "Moonlight"
+    piece_dir = tmp_path / "sheet" / "Moonlight"
+    piece_dir.mkdir(parents=True)
+    work_dir = piece_dir / "Moonlight"
     work_dir.mkdir(parents=True)
-    img1 = work_dir / "1.png"
-    img2 = work_dir / "2.png"
+    img1 = piece_dir / "1.png"
+    img2 = piece_dir / "2.png"
     img1.write_text("fake image 1")
     img2.write_text("fake image 2")
 
@@ -117,14 +119,19 @@ def test_run_pipeline_multi_image_end_to_end(tmp_path, monkeypatch):
     assert (work_dir / "chunks" / "chunk_001.musicxml").exists()
     assert (work_dir / "Moonlight.ly").exists()
     assert "% Title: Moonlight" in (work_dir / "Moonlight.ly").read_text(encoding="utf-8")
+    # Piece dir stays read-only: only the original inputs remain there.
+    assert sorted(p.name for p in piece_dir.iterdir()) == ["1.png", "2.png", "Moonlight"]
+    assert not (piece_dir / "Moonlight.ly").exists()
 
 
 def test_run_pipeline_resume_skips_existing(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    work_dir = tmp_path / "output" / "ResumeTest"
+    piece_dir = tmp_path / "sheet" / "ResumeTest"
+    piece_dir.mkdir(parents=True)
+    work_dir = piece_dir / "ResumeTest"
     work_dir.mkdir(parents=True)
-    img1 = work_dir / "1.png"
-    img2 = work_dir / "2.png"
+    img1 = piece_dir / "1.png"
+    img2 = piece_dir / "2.png"
     img1.write_text("fake image 1")
     img2.write_text("fake image 2")
 
@@ -160,7 +167,7 @@ def test_run_pipeline_resume_skips_existing(tmp_path, monkeypatch):
 
 def test_run_pipeline_no_images_raises(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    work_dir = tmp_path / "output" / "Empty"
+    work_dir = tmp_path / "sheet" / "Empty"
     work_dir.mkdir(parents=True)
 
     paths, title = ImagePaths.from_target("Empty")
@@ -172,9 +179,11 @@ def test_run_pipeline_no_images_raises(tmp_path, monkeypatch):
 
 def test_main_cli(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    work_dir = tmp_path / "output" / "CliSong"
+    piece_dir = tmp_path / "sheet" / "CliSong"
+    piece_dir.mkdir(parents=True)
+    work_dir = piece_dir / "page"
     work_dir.mkdir(parents=True)
-    (work_dir / "page1.png").write_text("img")
+    (piece_dir / "page1.png").write_text("img")
 
     def mock_recognize(image_path, out_musicxml, backend="homr", timeout=1800.0):
         _create_sample_musicxml(out_musicxml, "C4", "C3", measure_count=4)
@@ -190,4 +199,8 @@ def test_main_cli(tmp_path, monkeypatch):
 
     exit_code = main(["CliSong"])
     assert exit_code == 0
-    assert (work_dir / "CliSong.ly").exists()
+    assert (work_dir / "page.ly").exists()
+
+
+
+

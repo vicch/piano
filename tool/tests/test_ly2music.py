@@ -155,13 +155,34 @@ def test_resolve_target_directory_and_name(tmp_path, monkeypatch):
     assert [p.name for p in find_files(piece, {".mid", ".midi"})] == ["Minuet in G (Book).mid"]
     paths = resolve_target("sheet/Minuet in G")
     assert isinstance(paths, PiecePaths)
-    assert paths.title == "Minuet in G"
+    assert paths.piece_dir == piece.resolve()
+    assert paths.title == "Minuet in G (Book)"
     assert paths.ly_path.name == "Minuet in G (Book).ly"
-    assert paths.mp3_path == (tmp_path / "output" / "Minuet in G").resolve() / "Minuet in G.mp3"
+    assert paths.work_dir == (piece / "Minuet in G (Book)").resolve()
+    assert paths.mp3_path == paths.work_dir / "Minuet in G (Book).mp3"
     assert paths.artifacts.keys() == {"perform", "render", "encode"}
     assert resolve_target("Minuet in G").ly_path == paths.ly_path
     assert resolve_target("Minuet in G", title="Dance").mp3_path.name == "Dance.mp3"
-    assert resolve_target(piece / "Minuet in G (Book).mid").title == "Minuet in G"
+    assert resolve_target(piece / "Minuet in G (Book).mid").title == "Minuet in G (Book)"
+    assert resolve_target(piece / "Minuet in G (Book).ly").midi_path.name == "Minuet in G (Book).mid"
+
+
+def test_resolve_target_selects_multiple_inputs(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    piece = tmp_path / "sheet" / "sample"
+    piece.mkdir(parents=True)
+    (piece / "v1.mid").write_text("")
+    (piece / "v1.ly").write_text("")
+    (piece / "v2.mid").write_text("")
+    (piece / "v2.ly").write_text("")
+
+    with pytest.raises(ValueError, match="Multiple targets found"):
+        resolve_target("sample")
+    chosen = resolve_target("sample", select="v2")
+    assert chosen.midi_path.name == "v2.mid"
+    assert chosen.ly_path.name == "v2.ly"
+    assert chosen.work_dir.name == "v2"
+    assert not (piece / "v2").exists()
 
 
 def test_resolve_target_errors(tmp_path, monkeypatch):
@@ -174,5 +195,6 @@ def test_resolve_target_errors(tmp_path, monkeypatch):
         resolve_target("Empty")
     (empty / "a.mid").write_text("")
     (empty / "b.mid").write_text("")
-    with pytest.raises(ValueError, match="Multiple MIDI files"):
+    with pytest.raises(ValueError, match="Multiple targets found"):
         resolve_target("Empty")
+

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -9,6 +8,14 @@ from music2ly.models import (
     find_midi_files,
     slugify_title,
 )
+from music2ly.targets import (
+    TargetCandidate,
+    resolve_target_path,
+    select_candidate,
+    target_key_for,
+)
+
+TOOL_NAME = "midi2ly"
 
 
 def find_input_midi_files(directory: Path) -> list[Path]:
@@ -30,77 +37,50 @@ def find_input_midi_files(directory: Path) -> list[Path]:
 
 @dataclass
 class MidiPaths:
-    """Artifact layout for the midi2ly pipeline under a target directory (e.g. output/<title>/).
+    """Artifact layout for the midi2ly pipeline.
 
-    One project dir holds exactly one MIDI file (the starting input) plus
-    every intermediate and final artifact:
+    Authoritative inputs live in ``piece_dir``; every intermediate and final
+    artifact goes under ``<piece_dir>/<target>/`` (a sibling directory named
+    after the opaque target stem, e.g. ``Minuet in G (Book)/``):
 
         <work_dir>/
-        ├── <song>.mid                # starting MIDI input (provided by the user)
         ├── structured.musicxml       # structured MusicXML from MuseScore
         ├── chunks/                   # segmented MusicXML chunks
         ├── lilypond_chunks/          # engraved LilyPond chunks
-        └── <title>.ly                # final merged LilyPond score
+        └── <title>.ly                # generated LilyPond score
     """
 
+    piece_dir: Path
     work_dir: Path
     source_midi: Path | None
     musicxml_path: Path
     chunks_dir: Path
     lilypond_chunks_dir: Path
     output_path: Path
+    target_key: str = ""
 
     @classmethod
-    def resolve_target(
+    def _build(
         cls,
-        target: str | Path,
-        *,
-        title: str | None = None,
-        output_root: Path = Path("output"),
-    ) -> tuple[Path, str, Path | None]:
-        """Resolve a target directory, MIDI file, or name into (work_dir, title, midi).
-
-        Mirrors image2ly target resolution:
-          1. Existing directory -> the MIDI file inside it is the input.
-          2. Existing MIDI file -> output/<title>/ is the work dir (the file is
-             copied in by the pipeline, exactly like image2ly copies images).
-          3. Bare name/title -> output/<name>/ (created if needed).
-        """
-        target_path = Path(target)
-
-        # 1. Target is an existing directory
-        if target_path.is_dir():
-            work_dir = target_path.resolve()
-            song_title = title or target_path.name
-            midis = find_input_midi_files(work_dir)
-            _reject_multiple_midis(midis, work_dir)
-            return work_dir, song_title, (midis[0] if midis else None)
-
-        # 2. Target is an existing MIDI file
-        if target_path.is_file() and target_path.suffix.lower() in MIDI_EXTENSIONS:
-            song_title = title or target_path.stem
-            basename = slugify_title(song_title)
-            # If the file is already in output_root/<basename>, use that as work_dir
-            if target_path.parent.name == basename or target_path.parent == (output_root / basename).resolve():
-                work_dir = target_path.parent.resolve()
-                midis = find_input_midi_files(work_dir)
-                _reject_multiple_midis(midis, work_dir)
-                return work_dir, song_title, (midis[0] if midis else target_path.resolve())
-            work_dir = (output_root / basename).resolve()
-            work_dir.mkdir(parents=True, exist_ok=True)
-            return work_dir, song_title, target_path.resolve()
-
-        # 3. Target is a name/title or sub-dir relative to output_root
-        song_title = title or str(target)
+        piece_dir: Path,
+        target_key: str,
+        source_midi: Path | None,
+        title: str,
+    ) -> tuple["MidiPaths", str]:
+        song_title = title or (source_midi.stem if source_midi else piece_dir.name)
         basename = slugify_title(song_title)
-        sub_dir = (output_root / basename).resolve()
-        if not sub_dir.exists() and (output_root / str(target)).resolve().exists():
-            sub_dir = (output_root / str(target)).resolve()
-
-        sub_dir.mkdir(parents=True, exist_ok=True)
-        midis = find_input_midi_files(sub_dir)
-        _reject_multiple_midis(midis, sub_dir)
-        return sub_dir, song_title, (midis[0] if midis else None)
+        work_dir = (piece_dir / target_key).resolve()
+        paths = cls(
+            piece_dir=piece_dir,
+            work_dir=work_dir,
+            source_midi=source_midi.resolve() if source_midi else None,
+            musicxml_path=work_dir / "structured.musicxml",
+            chunks_dir=work_dir / "chunks",
+            lilypond_chunks_dir=work_dir / "lilypond_chunks",
+            output_path=work_dir / f"{basename}.ly",
+            target_key=target_key,
+        )
+        return paths, song_title
 
     @classmethod
     def from_target(
@@ -108,50 +88,58 @@ class MidiPaths:
         target: str | Path,
         *,
         title: str | None = None,
-        output_root: Path = Path("output"),
+        select: str | int | None = None,
     ) -> tuple["MidiPaths", str]:
-        work_dir, song_title, midi = cls.resolve_target(
-            target, title=title, output_root=output_root
+        piece_dir, explicit_file = resolve_target_path(target)
+
+        if explicit_file is not None:
+            if explicit_file.suffix.lower() not in MIDI_EXTENSIONS:
+                raise ValueError(
+                    f"Unsupported target file: {explicit_file.name} "
+                    "(expected a .mid/.midi file)"
+                )
+            target_key = target_key_for(explicit_file.stem, explicit_file.stem)
+            return cls._build(
+                piece_dir,
+                target_key,
+                explicit_file,
+                title or "",
+            )
+
+        midis = find_input_midi_files(piece_dir)
+        if not midis:
+            target_key = target_key_for(piece_dir.name, piece_dir.name)
+            return cls._build(piece_dir, target_key, None, title or "")
+
+        ly_files = sorted(
+            (p for p in piece_dir.iterdir() if p.is_file() and p.suffix.lower() == ".ly"),
+            key=lambda p: p.name.lower(),
         )
-
-        from music2ly.lilypond import _derive_sequence
-
-        # Extract sequence from song_title if present, or from the MIDI file name
-        match = re.search(r"\(([^)]+)\)", song_title)
-        if match:
-            title_clean = song_title[:match.start()].strip()
-            sequence = match.group(1).strip()
-        else:
-            title_clean = song_title.strip()
-            sequence = _derive_sequence(midi) if midi else ""
-
-        if sequence:
-            display_title = f"{title_clean} ({sequence})"
-        else:
-            display_title = title_clean
-
-        basename = slugify_title(display_title)
-        paths = cls(
-            work_dir=work_dir,
-            source_midi=midi,
-            musicxml_path=work_dir / "structured.musicxml",
-            chunks_dir=work_dir / "chunks",
-            lilypond_chunks_dir=work_dir / "lilypond_chunks",
-            output_path=work_dir / f"{basename}.ly",
+        candidates = []
+        for midi in midis:
+            paired = next((ly for ly in ly_files if ly.stem == midi.stem), None)
+            candidates.append(
+                TargetCandidate(
+                    key=target_key_for(midi.stem, midi.stem),
+                    label=midi.stem,
+                    detail=".mid, .ly" if paired else ".mid",
+                    files=[midi] + ([paired] if paired else []),
+                    aliases=(midi.name, midi.stem),
+                )
+            )
+        selected = select_candidate(
+            candidates,
+            select=select,
+            location=piece_dir,
+            noun="targets",
         )
-        return paths, title_clean
-
-    @classmethod
-    def from_title(
-        cls,
-        title: str,
-        midi_path: Path | None = None,
-        *,
-        output_root: Path = Path("output"),
-    ) -> "MidiPaths":
-        target = midi_path if midi_path is not None else title
-        paths, _ = cls.from_target(target, title=title, output_root=output_root)
-        return paths
+        midi = selected.files[0]
+        return cls._build(
+            piece_dir,
+            selected.key,
+            midi,
+            title or "",
+        )
 
     @classmethod
     def from_dir(
@@ -159,16 +147,7 @@ class MidiPaths:
         directory: Path,
         *,
         title: str | None = None,
+        select: str | int | None = None,
     ) -> "MidiPaths":
-        paths, _ = cls.from_target(directory, title=title)
+        paths, _ = cls.from_target(directory, title=title, select=select)
         return paths
-
-
-def _reject_multiple_midis(midis: list[Path], work_dir: Path) -> None:
-    """A project holds exactly one MIDI input; ambiguity is an error, not a guess."""
-    if len(midis) > 1:
-        names = ", ".join(m.name for m in midis)
-        raise ValueError(
-            f"Multiple MIDI files found in {work_dir}: {names}. "
-            "Keep exactly one MIDI file per project directory."
-        )

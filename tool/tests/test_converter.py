@@ -80,32 +80,6 @@ def test_rest_rule():
     assert RestRule.to_lilypond(full_rest, TimeSignatureIR(6, 8)) == "r2."
 
 
-def test_derive_sequence():
-    from music2ly.lilypond import _derive_sequence
-
-    # From image filenames with parentheses
-    assert _derive_sequence("Für Elise (EveryonePiano 47) 1.png") == "EveryonePiano 47"
-    assert _derive_sequence("送别 (EveryonePiano 519).png") == "EveryonePiano 519"
-    assert _derive_sequence("看见 (YouTube 7I34903vez8).ly") == "YouTube 7I34903vez8"
-    assert _derive_sequence("Greensleeves (MuseScore 35704259-6340178).png") == "MuseScore 35704259-6340178"
-
-    # From list of Paths
-    imgs = [
-        Path("output/Für Elise/Für Elise (EveryonePiano 47) 1.png"),
-        Path("output/Für Elise/Für Elise (EveryonePiano 47) 2.png"),
-    ]
-    assert _derive_sequence(imgs) == "EveryonePiano 47"
-
-    # From MIDI file names
-    assert _derive_sequence("Für Elise (EveryonePiano 47).mid") == "EveryonePiano 47"
-    assert _derive_sequence(Path("output/My Song/My Song (MuseScore 12345).midi")) == "MuseScore 12345"
-
-    # Default to empty string when not found
-    assert _derive_sequence("Moonlight Sonata.png") == ""
-    assert _derive_sequence("output/Moonlight/1.png") == ""
-    assert _derive_sequence("") == ""
-
-
 def test_chord_rule():
     chord = ChordIR(
         notes=[

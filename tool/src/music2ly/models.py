@@ -8,9 +8,9 @@ IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tiff", ".tif"}
 MIDI_EXTENSIONS = {".mid", ".midi"}
 
 # Suffix convention of the legacy scanprep backup scheme ("1.jpg" was renamed
-# to "1 (original).jpg" before the cleaned "1.png" was written). scanprep now
-# preserves raws as-is in an "original/" subdirectory instead; leftover legacy
-# backups are still skipped by default when listing pages.
+# to "1 (original).jpg" before the cleaned "1.png" was written). Raw inputs now
+# stay untouched in the piece directory and scanprep writes under its tool
+# target directory; leftover legacy backups are still skipped when listing pages.
 ORIGINAL_SUFFIX = "(original)"
 
 
@@ -29,10 +29,10 @@ def natural_sort_key(p: Path | str) -> list[int | str]:
 def find_image_files(directory: Path, *, include_originals: bool = False) -> list[Path]:
     """Find all image files directly in a directory in natural sort order.
 
-    Only top-level files are listed (subdirectories such as scanprep's
-    "original/" are never scanned). Legacy files whose stem ends with
-    "(original)" are preserved raw backups and are skipped unless
-    include_originals is set.
+    Only top-level files are listed (target output subdirectories are never
+    scanned). Legacy
+    files whose stem ends with "(original)" are preserved raw backups and are
+    skipped unless include_originals is set.
     """
     if not directory.exists() or not directory.is_dir():
         return []

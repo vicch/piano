@@ -29,13 +29,18 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "target",
-        help="Directory containing sheet-music images (e.g. 'Foo Bar' for ./output/Foo Bar, or path/to/dir), or path to a sheet image",
+        help="Piece directory under sheet/ containing sheet-music images, or path to a sheet image",
     )
     parser.add_argument(
         "--title",
         "-t",
         default=None,
-        help="Song title (default: derived from target directory name); artifacts and score go in that directory",
+        help="Song title override (default: opaque target name, e.g. file stem)",
+    )
+    parser.add_argument(
+        "--select",
+        default=None,
+        help="Page-set name, stem, or 1-based index when a piece has multiple page sets",
     )
     parser.add_argument(
         "--omr-backend",
@@ -78,9 +83,10 @@ def main(argv: list[str] | None = None) -> int:
         chunk_seconds=args.chunk_seconds,
     )
 
-    paths, title = ImagePaths.from_target(args.target, title=args.title)
-
     try:
+        paths, title = ImagePaths.from_target(
+            args.target, title=args.title, select=args.select
+        )
         run_pipeline(
             paths,
             config,

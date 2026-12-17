@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import os
-import re
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -19,33 +18,6 @@ from music2ly.models import ChunkInfo
 class ChunkBody:
     treble: str
     bass: str
-
-
-def _extract_parentheses_content(name: str) -> str:
-    match = re.search(r"\(([^)]+)\)", name)
-    if match:
-        return match.group(1).strip()
-    return ""
-
-
-def _derive_sequence(source: str | Path | list[Path]) -> str:
-    if isinstance(source, (list, tuple)):
-        for item in source:
-            seq = _extract_parentheses_content(Path(item).name)
-            if seq:
-                return seq
-        return ""
-
-    p = Path(source)
-    seq = _extract_parentheses_content(p.name)
-    if seq:
-        return seq
-    if p.is_dir():
-        for f in p.iterdir():
-            seq = _extract_parentheses_content(f.name)
-            if seq:
-                return seq
-    return ""
 
 
 def _relative_template_include(output_path: Path) -> str:
@@ -173,7 +145,6 @@ def translate_all_chunks(
     *,
     title: str = "",
     source: str = "",
-    sequence: str | None = None,
 ) -> Path:
     """Deterministically translates chunks to LilyPond fragments and merges them."""
     score_first = MusicXMLParser.parse_file(chunks[0].musicxml_path)
@@ -201,17 +172,17 @@ def translate_all_chunks(
         )
         bodies.append(body)
 
-    resolved_seq = sequence if sequence is not None else _derive_sequence(source)
     resolved_out = output_path or (chunks[0].musicxml_path.parent / f"{title}.ly")
     include_path = _relative_template_include(resolved_out)
 
     merged = merge_lilypond_chunks(
         bodies,
         title=title,
-        source=resolved_seq,
+        source=source,
         metadata=metadata,
         include_path=include_path,
     )
     resolved_out.parent.mkdir(parents=True, exist_ok=True)
     resolved_out.write_text(merged, encoding="utf-8")
     return resolved_out
+

@@ -1,8 +1,10 @@
-"""midi2ly pipeline: MIDI file → LilyPond sheet music.
+"""midi2ly pipeline: MIDI file â†’ LilyPond sheet music.
 
-Pipeline: MIDI (user-provided, in output/<title>/) -> MuseScore CLI
+Pipeline: MIDI (authoritative input in sheet/<name>/) -> MuseScore CLI
 (structured.musicxml) -> chunk -> deterministic translate
 (reusing music2ly.lilypond) -> merged LilyPond score.
 """
 
 __version__ = "0.1.0"
+
+
