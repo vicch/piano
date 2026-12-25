@@ -2,7 +2,7 @@ from pathlib import Path
 import pytest
 
 from midi2ly.models import MidiPaths
-from music2ly.models import find_midi_files, natural_sort_key, slugify_title
+from pianocore.models import find_midi_files, natural_sort_key, slugify_title
 
 
 def test_slugify_title():
@@ -146,6 +146,32 @@ def test_midi_paths_use_midi_stem_not_directory_name(tmp_path):
     paths, title = MidiPaths.from_target(d)
     assert title == "song"
     assert paths.output_path == d.resolve() / "song" / "song.ly"
+
+
+def test_mixed_audio_and_midi_directory_is_unambiguous_per_stage(tmp_path, monkeypatch):
+    from audio2midi.models import AudioPaths
+    from ly2audio.paths import resolve_target as resolve_ly
+
+    monkeypatch.chdir(tmp_path)
+    piece = tmp_path / "sheet" / "Mixed"
+    piece.mkdir(parents=True)
+    (piece / "song.mp3").write_bytes(b"audio")
+    (piece / "song.mid").write_bytes(b"midi")
+    (piece / "song.ly").write_text("", encoding="utf-8")
+
+    audio_paths, audio_title = AudioPaths.from_target("Mixed")
+    assert audio_title == "song"
+    assert audio_paths.source_audio == (piece / "song.mp3").resolve()
+    assert audio_paths.work_dir == (piece / "song").resolve()
+
+    paths, title = MidiPaths.from_target("Mixed")
+    assert title == "song"
+    assert paths.source_midi == (piece / "song.mid").resolve()
+    assert paths.work_dir == (piece / "song").resolve()
+
+    ly_paths = resolve_ly("Mixed")
+    assert ly_paths.midi_path == (piece / "song.mid").resolve()
+    assert ly_paths.ly_path == (piece / "song.ly").resolve()
 
 
 def test_select_prompts_interactively_when_multiple_targets(tmp_path, monkeypatch, capsys):

@@ -1,15 +1,15 @@
 from pathlib import Path
 import pytest
 
-from music2ly.converter import ScoreConverter
-from music2ly.lilypond import (
+from pianocore.converter import ScoreConverter
+from pianocore.lilypond import (
     ChunkBody,
     merge_lilypond_chunks,
     translate_all_chunks,
     translate_chunk,
 )
-from music2ly.models import ChunkInfo
-from music2ly.musicxml import extract_variable_body
+from pianocore.models import ChunkInfo
+from pianocore.musicxml import extract_variable_body
 
 SAMPLE_CHUNK = """
 trebleMusic = { c'4 d'4 e'4 f'4 \\break g'4 a'4 b'4 c''4 }

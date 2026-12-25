@@ -3,12 +3,12 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
-from music2ly.models import (
+from pianocore.models import (
     MIDI_EXTENSIONS,
     find_midi_files,
     slugify_title,
 )
-from music2ly.targets import (
+from pianocore.targets import (
     TargetCandidate,
     resolve_target_path,
     select_candidate,
@@ -37,17 +37,19 @@ def find_input_midi_files(directory: Path) -> list[Path]:
 
 @dataclass
 class MidiPaths:
-    """Artifact layout for the midi2ly pipeline.
+    """Artifact layout for the midi2ly stage.
 
     Authoritative inputs live in ``piece_dir``; every intermediate and final
     artifact goes under ``<piece_dir>/<target>/`` (a sibling directory named
     after the opaque target stem, e.g. ``Minuet in G (Book)/``):
 
         <work_dir>/
+        ├── cleaned.mid               # only when cleaning ran
         ├── structured.musicxml       # structured MusicXML from MuseScore
         ├── chunks/                   # segmented MusicXML chunks
         ├── lilypond_chunks/          # engraved LilyPond chunks
-        └── <title>.ly                # generated LilyPond score
+        ├── <title>.ly                # generated LilyPond score
+        └── midi2ly.report.json       # parameters/statistics report
     """
 
     piece_dir: Path
@@ -58,6 +60,14 @@ class MidiPaths:
     lilypond_chunks_dir: Path
     output_path: Path
     target_key: str = ""
+
+    @property
+    def cleaned_midi_path(self) -> Path:
+        return self.work_dir / "cleaned.mid"
+
+    @property
+    def report_path(self) -> Path:
+        return self.work_dir / "midi2ly.report.json"
 
     @classmethod
     def _build(

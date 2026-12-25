@@ -1,50 +1,97 @@
 # tool
 
-Local Python project for working with piano scores. It ships three CLIs over a shared core (`src/music2ly`, MusicXML structuring helpers, target selection, and deterministic MusicXML-to-LilyPond translation):
+Local Python project for working with piano scores. It ships three atomic stage CLIs over a shared core (`src/pianocore`: config, target selection, MusicXML handling, deterministic MusicXML-to-LilyPond conversion, atomic file and report helpers):
 
-- **ly2music** — LilyPond score + MIDI to an expressive solo piano MP3 (score interpretation, performance engine, sampled renderer).
-- **midi2ly** — MIDI piano file to LilyPond (MIDI pipeline).
-- **audio2ly** — Solo-piano audio (or a YouTube URL with the optional `audio` extra, or a MIDI file for passthrough) to LilyPond: MuScriptor transcription on the local GPU, MIDI cleaning, then the existing midi2ly structuring/engraving pipeline.
+- **audio2midi** — solo-piano audio (or a YouTube URL with the optional `audio` extra) -> raw MuScriptor MIDI on the local GPU. One stage: transcribe only.
+- **midi2ly** — MIDI piano file -> optional MIDI cleaning -> MuseScore structuring -> MusicXML chunks -> deterministic LilyPond score.
+- **ly2audio** — LilyPond score + its MIDI file -> expressive solo piano MP3 (score interpretation, performance engine, sampled renderer).
 
-Install dependencies for the tool(s) you need; heavy dependencies are isolated in extras and imported lazily:
+```text
+audio file / YouTube URL
+        |
+        v
+   audio2midi  ---> transcribed.mid + audio2midi.report.json
+        |
+        v
+   [inspect / promote: verify the raw transcription; promote the chosen
+    generated file into sheet/<name>/ if it becomes the decided input]
+        |
+        v
+     midi2ly   ---> cleaned.mid (when cleaning ran) + structured.musicxml +
+        |           chunks/ + lilypond_chunks/ + <title>.ly + midi2ly.report.json
+        v
+   [edit the LilyPond score manually; compile <title>.ly to MIDI if edited]
+        |
+        v
+    ly2audio   ---> <title>.mp3 + <title>.expressive.mid + <title>.wav +
+                   ly2audio.report.json
+```
+
+The stage boundary (inspect/promote, edit LilyPond) is the checkpoint. Each stage is atomic: it runs from start to finish every time and is rerun with new tuning parameters instead of resuming.
+
+Each CLI runs from start to finish every time. There is **no** `--steps` and no `--resume`: re-running a stage overwrites its own outputs in the target directory.
+
+Install dependencies for the stages you need; heavy dependencies are isolated in extras and imported lazily:
 
 ```bash
-uv sync                   # shared core only — everything midi2ly needs (it drives the external MuseScore CLI)
-uv sync --extra audio     # optional YouTube URL download for audio2ly (yt-dlp); MuScriptor itself runs via `uvx`
-uv sync --extra dev       # development and test dependencies (pytest)
+uv sync                                   # shared core only - everything midi2ly needs (it drives the external MuseScore CLI)
+uv sync --extra audio                     # optional YouTube URL download for audio2midi (yt-dlp); MuScriptor itself runs via `uvx`
+uv sync --extra dev                       # development and test dependencies (pytest)
+uv sync --extra audio --extra dev         # both
 ```
 
 ## Workspace layout
 
-`sheet/<name>/` holds the authoritative, read-only inputs for a piece (`.mid`, `.mp3`, `.wav`, `.ly`, `.pdf`, ...). Each input target is identified by its opaque file stem `<name> (<source>)` (treated verbatim as `title`, never split or parsed). Tools never modify files in the piece directory directly: every generated intermediate and output goes under a sibling directory named after the target:
+`sheet/<name>/` holds the authoritative, read-only inputs for a piece (`.mid`, `.mp3`, `.wav`, `.ly`, `.pdf`, ...). Each input target is identified by its opaque file stem `<name> (<source>)` (treated verbatim as `title`, never split or parsed). Tools never modify files in the piece directory: generated artifacts go under a sibling directory named after the target:
 
 ```
 sheet/<name>/
-├── <name> (<source_1>).mid      # authoritative file(s) (read-only for tools)
-├── <name> (<source_1>).mp3
+├── <name> (<source_1>).mp3      # authoritative input (read-only for tools)
+├── <name> (<source_1>).mid
 ├── <name> (<source_1>).ly
-├── <name> (<source_1>)/         # all tool outputs/intermediates for this target
-│   ├── <downloaded audio>.mp3   # audio2ly URL input only (never written to the piece root)
-│   ├── transcribed.mid          # raw MuScriptor output (audio2ly)
-│   ├── cleaned.mid              # cleaned piano MIDI (audio2ly)
-│   ├── transcription.json       # model/command/timing/cleaning report (audio2ly)
-│   ├── <name> (<source_1>).ly
+├── <name> (<source_1>)/         # all generated artifacts for this target
+│   ├── <downloaded audio>.<ext> # audio2midi URL input only (original format kept)
+│   ├── transcribed.mid          # raw MuScriptor output (audio2midi)
+│   ├── audio2midi.report.json   # audio2midi stage report
+│   ├── cleaned.mid              # midi2ly cleaning output (only when cleaning ran)
 │   ├── structured.musicxml
-│   ├── chunks/                  # intermediate chunks
-│   ├── lilypond_chunks/         # engraved chunks
-│   └── <name> (<source_1>).mp3 / .wav / .expressive.mid
+│   ├── chunks/
+│   ├── lilypond_chunks/
+│   ├── <title>.ly               # midi2ly LilyPond output
+│   ├── midi2ly.report.json
+│   ├── <title>.expressive.mid   # ly2audio intermediates
+│   ├── <title>.wav
+│   ├── <title>.mp3              # ly2audio final output
+│   └── ly2audio.report.json
 └── <name> (<source_2>)/
     └── ...
 ```
 
-A target directory belongs to one input, so a piece normally uses either `audio2ly` (audio input) or `midi2ly` (MIDI input) on a given target; `audio2ly` also accepts a `.mid`/`.midi` file as a passthrough that skips transcription. Re-runs overwrite within the target directory. Promote a generated file to `sheet/<name>/` when it becomes the decided input/output for later tools or for the repository.
+Promote a generated file to `sheet/<name>/` manually when it becomes the decided input for the next stage or for the repository.
+
+### Atomic writes and overwrite semantics
+
+Each stage deletes/replaces its own primary outputs at the start of a run and writes outputs atomically (temp file in the same directory, then rename). A failed run leaves no partial primary output and does not leave a stale output masquerading as fresh; it writes a failed stage report (`"status": "failed"`, `"error"`) instead. A stage refuses to run if one of its output paths would overwrite its own input file. Inputs are never modified.
+
+### Stage reports
+
+Every run writes `<stage>.report.json` in the target work directory (`audio2midi.report.json`, `midi2ly.report.json`, `ly2audio.report.json`). Reports contain:
+
+- the stage name, status (`ok` / `failed`), UTC timestamp and runtime in seconds;
+- input path(s) with SHA-256 and size (URL inputs also record the URL and the downloaded file);
+- output path(s) with SHA-256 and size (directories are expanded to their files);
+- every effective parameter value used, including defaults and env/config values that took effect;
+- `available_parameters`: each tuning parameter with its name, default and one-line description mirroring `--help`;
+- external tool versions where obtainable (MuScriptor model size and options, MuseScore version, FFmpeg version, GPU via `nvidia-smi`);
+- stage statistics (audio duration, detected tempo/time signature and read-back MIDI track note counts for audio2midi; cleaning statistics, measure/chunk counts for midi2ly; note events, duration and warnings for ly2audio).
 
 ### Multiple targets in one piece
 
-A piece directory may contain more than one variant (for example `v1.mid`/`v1.ly` and `v2.mid`/`v2.ly`, or two audio recordings). Tools detect the candidate targets automatically:
+A piece directory may contain more than one variant (for example `v1.mid`/`v1.ly` and `v2.mid`/`v2.ly`, or two audio recordings). Each stage looks for its own input type, so a directory containing both audio and MIDI is unambiguous per stage:
 
-- MIDI-based tools (`ly2music`, `midi2ly`) treat each top-level `.mid`/`.midi` stem as one target, paired with a same-stem `.ly` when present.
-- `audio2ly` treats each top-level audio file (`.mp3`, `.wav`, `.flac`, `.m4a`, `.ogg`) as one target, paired with a same-stem `.ly` when present; if no audio file is found it falls back to the same MIDI targets as `midi2ly` (passthrough).
+- `audio2midi` treats each top-level audio file (`.mp3`, `.wav`, `.flac`, `.m4a`, `.ogg`, plus `.opus`/`.webm` for downloaded audio) as one target.
+- `midi2ly` treats each top-level `.mid`/`.midi` stem as one target (skipping a LilyPond-produced `<piece>.mid` export when other MIDI inputs are present).
+- `ly2audio` treats each top-level `.mid`/`.midi` stem as one target, paired with a same-stem `.ly` when present.
 
 When multiple targets are present, interactive runs prompt:
 
@@ -60,61 +107,67 @@ Select target [1-2], or q to cancel:
 Non-interactive runs (scripts, CI, piped stdin) never block: they exit with the numbered list and require `--select <name|index>`:
 
 ```bash
-uv run ly2music "sample" --select v1
+uv run ly2audio "sample" --select v1
 ```
 
 Passing the exact file path (for example `sheet/sample/v1.mid` or `sheet/sample/v2.ly`) also targets it directly without prompting.
 
+## Common CLI interface
+
+All three stages share:
+
+- `target` — bare piece name (looked up under `sheet/`), piece directory, or explicit input file path (a YouTube URL for `audio2midi`).
+- `--title`, `-t` — title override (default: opaque target name, e.g. input file stem).
+- `--select` — target name, stem, or 1-based index when multiple inputs are present.
+- `--env-file PATH` — path to a `.env` file. Default: `.env` discovered from the working directory. A missing `--env-file` and unknown keys in the env file are errors, never silently ignored.
+
+`--help` groups tuning parameters with their defaults.
+
 ## Pipelines
 
-### ly2music pipeline (3 steps)
+### audio2midi pipeline (1 stage)
+
+Turns a solo-piano audio recording into raw `transcribed.mid` via MuScriptor **large** running locally on the GPU, plus `audio2midi.report.json`.
+
+1. **Download (URL input only)** — `yt-dlp` (optional `audio` extra) downloads the best audio into the target work directory, never the piece root, keeping the original format (`.opus`/`.m4a`/`.webm`/...); it is not re-encoded to MP3. Without `yt-dlp` the error names the exact `uv sync --extra audio` command.
+2. **Transcribe** — MuScriptor via `uvx` (external; progress streamed to stderr). Defaults: model `large` (`MUSCRIPTOR_MODEL`), `--instruments acoustic_piano`, no quantization (MuScriptor's detected tempo map and time signature are preserved). Pass-through flags (`--bpm`, `--beats-per-bar`, `--first-downbeat`, `--quantize/--no-quantize`, `--grid`) are forwarded only when set. The raw MIDI is written to a temp file and renamed to `transcribed.mid` on success. A timeout kills the whole process tree (on Windows `taskkill /T`, on POSIX the process group), so a timed-out `uvx` cannot leave a CUDA child process behind.
+
+No MIDI passthrough: use `midi2ly` for MIDI input.
+
+### midi2ly pipeline (1 stage, three internal phases)
+
+Turns a MIDI piano file into LilyPond, optionally cleaning it first.
+
+1. **Cleaning (optional)** — controlled by `--clean/--no-clean` with default **auto**: cleaning runs when `audio2midi.report.json` sits next to the input MIDI file, and is skipped otherwise. `--clean` or `--no-clean` overrides auto-detection; the report records whether cleaning ran and why. `cleaned.mid` is produced only when cleaning ran.
+   - Select piano track(s) (piano program 0-7 or "piano" in the track name); drop and report non-piano tracks. If none is identifiable as piano, keep all note tracks merged and say so in the report.
+   - Notes still open at end of track are closed at the track end and counted as `unclosed_notes_closed` (not silently dropped).
+   - Same-pitch notes that overlap or are separated by a gap under `--merge-gap-ms` (default 30 ms) are merged, repairing 5-second chunk shredding; repeated notes above the threshold are preserved. Count merges in the report.
+   - Notes shorter than `--min-note-ms` (default 30 ms) are dropped and counted. No velocity filtering (MuScriptor velocity is constant and meaningless; original velocities are carried through).
+   - Tempo map, time signature and key signature events are preserved in `cleaned.mid`. The tempo map is written to both the conductor track and the piano track because MuseScore ignores tempo meta events in a conductor track without notes.
+   - Pedal (CC64) and other performance controllers (other control changes, pitch wheel) from the selected piano track(s) are preserved through cleaning and reported (`pedal`, `preserved_controllers`). No pedal events are added or inferred in v1: if the raw MIDI has none, the report says so; pedal inference from harmony/barlines is a later iteration.
+2. **Structure** — MuseScore CLI (`mscore`) infers tempo/time signature, assigns hands across two staves, splits polyphonic voices, detects tuplets, and exports grand-staff MusicXML (`structured.musicxml`), then `music21` splits it into chunks in `chunks/`.
+3. **Engrave** — deterministic syntax engine translates MusicXML into template-conforming LilyPond notation (`<title>.ly`) under `lilypond_chunks/`.
+
+### ly2audio pipeline (1 stage)
 
 Turns a LilyPond score and its MIDI export into an expressive solo piano **MP3**, fully locally (no AI, no API). It replicates the pilot's three-layer approach:
 
 1. **Score interpretation** — the `.mid` is the authoritative note source (pitches, rhythms); the `.ly` supplies what MIDI loses: repeat structure (volta repeats and alternative endings are unfolded), partial measures, tempo markings, dynamics and hairpins, ties, slurs, articulations and fermatas.
-2. **Performance engine** — a deterministic, rule-based "virtual pianist" (`src/ly2music/performance.py`): phrase-level tempo and dynamic arcs with small breaths at phrase ends, a ritardando into the final bar, repeated passages played slightly softer and faster, per-beat pulse shaping, metric strength per hand, a melody/accompaniment balance, independent hand timing, articulation by note length and slurs, and a little micro-timing noise (seeded, so a performance is reproducible).
-3. **Instrument renderer** — a sampler over the Salamander (Yamaha C5) grand piano recordings in `salamander/`: pitch-shifting of the sampled minor thirds, velocity-dependent tone colour, damper release, keyboard-position stereo pan, a synthetic recital-room reverb, and dynamics-preserving normalisation. FFmpeg encodes the WAV to MP3.
-
-### midi2ly pipeline (2 steps)
-
-1. **Structure (`musicxml`)** — MuseScore CLI (`mscore`) infers tempo/time signature, assigns hands across two staves, splits polyphonic voices, detects tuplets, and exports grand-staff MusicXML (`structured.musicxml`), then `music21` splits it into manageable chunks in `chunks/`
-2. **Engrave (`lilypond`)** — Deterministic syntax engine translates MusicXML into clean, template-conforming LilyPond notation (`<title>.ly`)
-
-### audio2ly pipeline (3 steps)
-
-Turns a solo-piano audio recording into LilyPond via MuScriptor **large** running locally on the GPU, cleaning, and the existing midi2ly pipeline:
-
-1. **Transcribe (`transcribe`)** — MuScriptor transcribes the audio (external tool, run via `uvx`; progress streamed) to raw `transcribed.mid`. Defaults: model `large` (`MUSCRIPTOR_MODEL`), `--instruments acoustic_piano` to restrict decoding to piano, no quantization (MuScriptor's detected tempo map and time signature are preserved). Optional pass-through flags (`--bpm`, `--beats-per-bar`, `--first-downbeat`, `--quantize/--no-quantize`, `--grid`) are forwarded only when set. Then MIDI cleaning with `mido` produces `cleaned.mid`: piano track(s) selected and non-piano note tracks dropped/reported (all note tracks merged if none is identifiable as piano); same-pitch notes that overlap or are separated by a gap under `--merge-gap-ms` (default 30 ms) merged to repair 5-second chunk shredding; notes shorter than `--min-note-ms` (default 30 ms) dropped; tempo map, time signature, and key signature events preserved. `transcription.json` records the model, exact command, audio duration, detected tempo/time signature from the MIDI, raw track list with note counts, and cleaning statistics.
-2. **Structure (`structure`)** — the existing midi2ly structuring step runs MuseScore on `cleaned.mid` → `structured.musicxml` and `chunks/`
-3. **Engrave (`lilypond`)** — the existing deterministic MusicXML → LilyPond translation → `<title>.ly`
-
-For a `.mid`/`.midi` input, transcription and cleaning are skipped (MIDI passthrough): the input is fed straight into the midi2ly structuring and engraving steps.
-
-### MIDI contract after cleaning (`cleaned.mid`)
-
-- Single piano track (`program 0` Acoustic Grand Piano, channel 0) named `Piano`; non-piano note tracks dropped and listed in `transcription.json`.
-- Same-pitch notes with overlap or gap under `--merge-gap-ms` are merged; repeated notes with a larger gap are preserved. No velocity-based filtering (MuScriptor velocity is constant and meaningless; original velocities are carried through).
-- No pedal events are added or inferred in v1: MuScriptor emits no pedal track (recorded in `transcription.json`; pedal inference from harmony/barlines is a later iteration).
-- Tempo map, time signature, and key signature events from the raw MIDI are preserved. The tempo map is written to both the conductor track and the piano track because MuseScore ignores tempo meta events in a conductor track without notes.
-
-### MuScriptor limitations and license
-
-MuScriptor code is MIT licensed; its model weights are **CC BY-NC 4.0**, gated on Hugging Face, and intended here for personal non-commercial use. Weights are downloaded and cached automatically on first use by MuScriptor (under `~/.cache/muscriptor/`); nothing is vendored into this repository. You must accept the license once per model size (for example https://huggingface.co/MuScriptor/muscriptor-large) and authenticate (`uvx hf auth login`, or `HF_TOKEN`).
-
-Known transcription limitations: no velocity information (every note has the same velocity); no pedal track; audio is processed in 5-second chunks, so sustained notes crossing chunk boundaries can be split or re-attacked and durations can be shredded (mitigated by cleaning's merge threshold); same-pitch overlapping notes are merged by MuScriptor's tokenizer; output may contain multiple instrument tracks (default `--instruments acoustic_piano` restricts decoding to piano); beat/meter detection is best-effort and falls back to a placeholder 120 BPM with no time signature when no beats are found.
+2. **Performance engine** — a deterministic, rule-based "virtual pianist" (`src/ly2audio/performance.py`): phrase-level tempo and dynamic arcs with small breaths at phrase ends, a ritardando into the final bar, repeated passages played slightly softer and faster, per-beat pulse shaping, metric strength per hand, a melody/accompaniment balance, independent hand timing, articulation by note length and slurs, and a little micro-timing noise (seeded, so a performance is reproducible).
+3. **Instrument renderer** — a sampler over the Salamander (Yamaha C5) grand piano recordings in `salamander/`: pitch-shifting of the sampled minor thirds, velocity-dependent tone colour, damper release, keyboard-position stereo pan, a synthetic recital-room reverb, and dynamics-preserving normalisation. FFmpeg encodes the WAV to MP3. Intermediates are `<title>.expressive.mid` and `<title>.wav`; the final output is `<title>.mp3`.
 
 ## Prerequisites
 
 | Dependency | Required for | Install |
 |------------|--------------|---------|
 | [uv](https://docs.astral.sh/uv/) | Python environment & package management | `curl -LsSf https://astral.sh/uv/install.sh \| sh` or `./setup.sh` |
-| [MuseScore](https://musescore.org/) | MIDI → MusicXML structuring (`midi2ly`, `audio2ly`) | `brew install --cask musescore` / `apt install musescore3` / set `MSCORE_BIN` |
-| [MuScriptor](https://huggingface.co/MuScriptor) / `uvx` | Audio → MIDI transcription (`audio2ly`) | Run externally via `uvx` (nothing to install into this project); weights download on first use |
-| [NVIDIA GPU](https://www.nvidia.com/) + CUDA-capable PyTorch | Fast `large` model transcription (`audio2ly`) | Windows: `uvx --torch-backend=cu128` is used by default (`MUSCRIPTOR_TORCH_BACKEND` overrides); Linux/macOS: unset, uvx's default wheel is used; MuScriptor picks CUDA automatically when available |
-| Hugging Face license + auth | Gated MuScriptor weights (`audio2ly`) | Accept the license at https://huggingface.co/MuScriptor/muscriptor-large (and `/small`, `/medium` as needed), then run `uvx hf auth login` or set `HF_TOKEN` |
-| [LilyPond](https://lilypond.org/) (optional) | Compile generated `.ly` → PDF | `brew install lilypond` / `apt install lilypond` / Windows installer |
-| [FFmpeg](https://ffmpeg.org/) | MP3 encoding (`ly2music`); audio extraction for YouTube URLs (`audio2ly`) | `brew install ffmpeg` / `apt install ffmpeg` / Windows installer, or set `FFMPEG_BIN` |
-| [yt-dlp](https://github.com/yt-dlp/yt-dlp) (optional) | YouTube URL input for `audio2ly` | `uv sync --extra audio` |
+| [MuseScore](https://musescore.org/) | MIDI -> MusicXML structuring (`midi2ly`) | `brew install --cask musescore` / `apt install musescore3` / set `MSCORE_BIN` |
+| [MuScriptor](https://huggingface.co/MuScriptor) / `uvx` | Audio -> MIDI transcription (`audio2midi`) | Run externally via `uvx` (nothing to install into this project); weights download on first use |
+| [NVIDIA GPU](https://www.nvidia.com/) + CUDA-capable PyTorch | Fast `large` model transcription (`audio2midi`) | Windows: `uvx --torch-backend=cu128` is used by default (`MUSCRIPTOR_TORCH_BACKEND` overrides); Linux/macOS: unset, uvx's default wheel is used; MuScriptor picks CUDA automatically when available |
+| Hugging Face license + auth | Gated MuScriptor weights (`audio2midi`) | Accept the license at https://huggingface.co/MuScriptor/muscriptor-large (and `/small`, `/medium` as needed), then run `uvx hf auth login` or set `HF_TOKEN` |
+| [LilyPond](https://lilypond.org/) (optional) | Compile generated `.ly` -> PDF | `brew install lilypond` / `apt install lilypond` / Windows installer |
+| [FFmpeg](https://ffmpeg.org/) | MP3 encoding and audio sampling (`ly2audio`); audio probing (`audio2midi`) | `brew install ffmpeg` / `apt install ffmpeg` / Windows installer, or set `FFMPEG_BIN` |
+| [yt-dlp](https://github.com/yt-dlp/yt-dlp) (optional) | YouTube URL input for `audio2midi` | `uv sync --extra audio` |
 
 ## Setup
 
@@ -135,13 +188,82 @@ uv sync --extra dev            # add --extra audio for YouTube URL downloads
 
 ## Usage
 
-### ly2music
+### audio2midi
 
 ```bash
-uv run ly2music "../sheet/Minuet in G"          # piece dir holding <name> (<source>).mid and <name> (<source>).ly
-uv run ly2music "Minuet in G"                    # bare piece name: looked up under sheet/
-uv run ly2music "../sheet/Minuet in G/piece.mid" # a MIDI/LilyPond file (sibling .ly used when present)
-uv run ly2music "sample" --select v1             # choose one of multiple targets non-interactively
+# 白桦林 (YouTube -Yrgmqms4pk).mp3 sits in sheet/白桦林/
+uv run audio2midi "白桦林"
+
+# explicit audio file or directory
+uv run audio2midi ../sheet/白桦林/白桦林.mp3
+uv run audio2midi ../sheet/白桦林/
+
+# YouTube URL (needs yt-dlp: uv sync --extra audio); audio is downloaded into
+# sheet/<name>/<target>/ in its original format, never into the piece root.
+# Without --title the video id is used as the piece/target name.
+uv run audio2midi "https://www.youtube.com/watch?v=..." --title "白桦林"
+
+# choose one of multiple audio targets non-interactively
+uv run audio2midi "Piece" --select 2
+```
+
+Options:
+
+- `--title`, `-t` — title override (default: opaque target name, e.g. file stem).
+- `--select` — target name, stem, or 1-based index when a piece has multiple audio files.
+- `--model` — MuScriptor model size (`small`, `medium`, `large`; default: `MUSCRIPTOR_MODEL` env or `large`).
+- `--instruments` — MuScriptor `--instruments` value; empty string disables conditioning (default: `MUSCRIPTOR_INSTRUMENTS` env or `acoustic_piano`).
+- `--bpm`, `--beats-per-bar`, `--first-downbeat`, `--quantize/--no-quantize`, `--grid` — forwarded to MuScriptor only when set (default: no quantization; MuScriptor's detected tempo map and time signature are preserved).
+- `--env-file PATH` — path to custom `.env` file.
+
+Artifacts go under `sheet/<name>/<target>/`: downloaded audio (if any, original format), `transcribed.mid` (raw MuScriptor output), `audio2midi.report.json`. Authoritative inputs in `sheet/<name>/` stay untouched.
+
+If MuScriptor stops with a Hugging Face gating/authentication error, audio2midi prints the accept-license page for the selected model and `uvx hf auth login`, exits cleanly, and leaves no `transcribed.mid`.
+
+MuScriptor's tempo/meter detection also needs beat_this's `final0` checkpoint on first use (cached by torch.hub at `~/.cache/torch/hub/checkpoints/beat_this-final0.ckpt`, about 81 MB). audio2midi prefetches that same official file with a known SHA-256 check. If the checkpoint host's TLS certificate fails verification (for example an expired certificate), it retries that download without certificate verification and still verifies the pinned hash before MuScriptor uses it. Set `MUSCRIPTOR_SKIP_BEAT_CHECKPOINT=1` to opt out of the prefetch. This workaround was verified against MuScriptor 0.4.0 and should be removed once the checkpoint host's certificate is renewed.
+
+### midi2ly
+
+Converts a MIDI piano file to LilyPond. The input layout follows the authoritative `sheet/<name>/` convention.
+
+```bash
+# My Song.mid sits in sheet/My Song/
+uv run midi2ly "My Song"
+uv run midi2ly ../sheet/My\ Song/
+uv run midi2ly ../sheet/My\ Song/My\ Song.mid
+
+# Cleaning is auto-enabled on a MuScriptor transcript (audio2midi.report.json is
+# a sibling of transcribed.mid) and stays disabled on a manually sourced MIDI:
+uv run midi2ly ../sheet/白桦林/白桦林\ \(YouTube\ -Yrgmqms4pk\)/transcribed.mid
+
+# Force cleaning on/off explicitly, or adjust the cleaning thresholds:
+uv run midi2ly "My Song" --clean
+uv run midi2ly "My Song" --no-clean
+uv run midi2ly "My Song" --merge-gap-ms 30 --min-note-ms 30
+```
+
+Options:
+
+- `--title`, `-t` — song title override (default: opaque target name, e.g. MIDI file stem).
+- `--select` — target name, stem, or 1-based index when a piece has multiple MIDI inputs.
+- `--clean/--no-clean` — run MIDI cleaning before structuring (default: **auto** - on when `audio2midi.report.json` sits beside the input MIDI, off otherwise).
+- `--merge-gap-ms 30` — merge same-pitch notes overlapping or separated by a gap under this threshold (default: 30 ms).
+- `--min-note-ms 30` — drop notes shorter than this after cleaning (default: 30 ms).
+- `--chunk-seconds 20` — target chunk duration in seconds (default: 20).
+- `--midi-measures-2x-less` / `--no-midi-measures-2x-less` — treat MuseScore's detected beat as half its value when structuring MIDI (eighth notes instead of quarter notes; note values and tempo are halved). On by default: transcription MIDIs make MuseScore's beat detection lock onto the fastest pulse, so a waltz would import at 173 bpm with quarter-note arpeggios spread over two measures instead of ~86 bpm with one eighth-note arpeggio per measure. The setting only affects MuseScore's human-performance path; cleanly quantized MIDI is structured exactly as before. Disable it for a MIDI whose detected beat is already the notated beat.
+- `--midi-ops PATH` — MuseScore MIDI import operations file passed via `-M` (all MIDI import options: quantization, tuplets, voices, ...). Default: a generated file from `--midi-measures-2x-less`; `MSCORE_MIDI_OPS` in `.env` overrides.
+- `--env-file PATH` — path to custom `.env` file.
+
+Outputs go under `sheet/<name>/<target>/`: `<title>.ly`, `structured.musicxml`, `chunks/`, `lilypond_chunks/`, `midi2ly.report.json`, and `cleaned.mid` when cleaning ran.
+
+### ly2audio
+
+```bash
+uv run ly2audio "../sheet/Minuet in G"          # piece dir holding <name> (<source>).mid and <name> (<source>).ly
+uv run ly2audio "Minuet in G"                    # bare piece name: looked up under sheet/
+uv run ly2audio "../sheet/Minuet in G/piece.mid" # a MIDI/LilyPond file (sibling .ly used when present)
+uv run ly2audio "sample" --select v1             # choose one of multiple targets non-interactively
+uv run ly2audio "Minuet in G" --seed 7 --tempo 96
 ```
 
 A piece is identified by a top-level `.mid`/`.midi` (with a same-stem `.ly` used when present; otherwise the MIDI is played as written, without repeats or notation marks). If no `.mid` exists yet, compile the score first: `lilypond "<name> (<source>).ly"`.
@@ -152,141 +274,50 @@ Options:
 - `--select` — target name, stem, or 1-based index when a piece has multiple inputs.
 - `--seed` — random seed of the performance (default: 1847).
 - `--tempo` — base tempo in BPM, overriding the score's tempo marking.
-- `--steps perform,render,encode` — run specific steps (default: all).
-- `--resume` — skip steps whose artifacts already exist.
-- `--env-file` — path to a custom `.env` file.
-
-Outputs go to `sheet/<name>/<target>/`.
-
-### midi2ly
-
-Converts a MIDI piano file to LilyPond. The input layout follows the authoritative `sheet/<name>/` convention; the MIDI file you drop there is the starting point of the pipeline.
-
-Place your MIDI file (`.mid` / `.midi`) inside `sheet/<name>/` and pass the piece name or directory:
-
-```bash
-# My Song.mid sits in sheet/My Song/
-uv run midi2ly "My Song"
-```
-
-You can also pass an explicit directory or a single MIDI file directly:
-
-```bash
-uv run midi2ly ../sheet/My Song/
-uv run midi2ly ../sheet/My\ Song/My\ Song.mid
-```
-
-Exactly one MIDI target is expected per selected piece target; if multiple MIDI files are present, the tool prompts (or use `--select`). Generated files go under `sheet/<name>/<target>/`; the input `.mid` stays untouched.
-
-Resume after interruption (skips steps whose artifacts already exist):
-
-```bash
-uv run midi2ly "My Song" --resume
-```
-
-Run specific steps:
-
-```bash
-uv run midi2ly "My Song" --steps musicxml
-uv run midi2ly "My Song" --steps lilypond
-```
-
-Options:
-
-- `--title`, `-t` — Song title override (default: opaque target name, e.g. MIDI file stem).
-- `--select` — target name, stem, or 1-based index when a piece has multiple MIDI inputs.
-- `--chunk-seconds 20` — Target chunk duration in seconds (default: 20).
-- `--midi-measures-2x-less` / `--no-midi-measures-2x-less` — Treat MuseScore's detected beat as half its value when structuring MIDI (eighth notes instead of quarter notes; note values and tempo are halved). On by default: transcription MIDIs make MuseScore's beat detection lock onto the fastest pulse, so a waltz would import at 173 bpm with quarter-note arpeggios spread over two measures instead of ~86 bpm with one eighth-note arpeggio per measure. The setting only affects MuseScore's human-performance path; cleanly quantized MIDI is structured exactly as before. Disable it for a MIDI whose detected beat is already the notated beat.
-- `--midi-ops PATH` — MuseScore MIDI import operations file passed via `-M` (all MIDI import options: quantization, tuplets, voices, ...). Default: a generated file from `--midi-measures-2x-less`; `MSCORE_MIDI_OPS` in `.env` overrides.
-- `--steps` — Comma-separated steps (`musicxml,lilypond` or `all`).
-- `--resume` — Skip steps whose artifacts already exist.
 - `--env-file PATH` — path to custom `.env` file.
 
-### audio2ly
+Outputs go to `sheet/<name>/<target>/`: `<title>.mp3`, plus intermediates `<title>.expressive.mid`, `<title>.wav`, and `ly2audio.report.json`.
 
-Converts solo-piano audio to LilyPond: MuScriptor transcription on the local GPU, piano-MIDI cleaning, then MuseScore structuring and deterministic LilyPond engraving (the midi2ly pipeline).
+### Environment (`.env` or shell), all optional
 
-Put the audio file (`.mp3`, `.wav`, `.flac`, `.m4a`, `.ogg`) inside `sheet/<name>/` and pass the piece name or directory:
-
-```bash
-# 白桦林.mp3 sits in sheet/白桦林/
-uv run audio2ly "白桦林"
-
-# explicit audio file or directory
-uv run audio2ly ../sheet/白桦林/白桦林.mp3
-uv run audio2ly ../sheet/白桦林/
-
-# YouTube URL (needs yt-dlp: uv sync --extra audio); audio is downloaded into
-# sheet/<name>/<target>/, never into the piece root. Without --title the video
-# id is used as the piece/target name.
-uv run audio2ly "https://www.youtube.com/watch?v=..." --title "白桦林"
-
-# MIDI passthrough: skip transcription and cleaning, run structure + lilypond directly
-uv run audio2ly ../sheet/白桦林/白桦林.mid
-
-# choose one of multiple audio/MIDI targets non-interactively
-uv run audio2ly "Piece" --select 2
-
-# resume after interruption (skips existing artifacts) or run specific steps
-uv run audio2ly "白桦林" --resume
-uv run audio2ly "白桦林" --steps transcribe
-uv run audio2ly "白桦林" --steps structure,lilypond
-```
-
-Artifacts go under `sheet/<name>/<target>/`: downloaded audio (if any), `transcribed.mid` (raw MuScriptor output), `cleaned.mid`, `transcription.json`, then the usual midi2ly artifacts (`structured.musicxml`, `chunks/`, `lilypond_chunks/`, `<title>.ly`). Authoritative inputs in `sheet/<name>/` stay untouched.
-
-Options:
-
-- `--title`, `-t` — Song title override (default: opaque target name, e.g. file stem).
-- `--select` — target name, stem, or 1-based index when a piece has multiple inputs.
-- `--model` — MuScriptor model size (`small`, `medium`, `large`; default: `MUSCRIPTOR_MODEL` env or `large`).
-- `--chunk-seconds 20` — Target chunk duration in seconds (default: 20).
-- `--midi-ops PATH`, `--midi-measures-2x-less` — same as `midi2ly`.
-- `--bpm`, `--beats-per-bar`, `--first-downbeat`, `--quantize/--no-quantize`, `--grid` — forwarded to MuScriptor only when set (default: no quantization, MuScriptor's detected tempo map and time signature are preserved).
-- `--merge-gap-ms 30` — merge same-pitch notes overlapping or separated by a gap under this threshold during cleaning (repairs chunk shredding).
-- `--min-note-ms 30` — drop notes shorter than this after cleaning.
-- `--steps` — Comma-separated steps (`transcribe,structure,lilypond` or `all`).
-- `--resume` — Skip steps whose artifacts already exist.
-- `--env-file PATH` — path to custom `.env` file.
-
-Environment (`.env` or shell), all optional:
-
-- `MUSCRIPTOR_MODEL` — model size (default `large`).
+- `MSCORE_BIN` — MuseScore binary path (`midi2ly`).
+- `MSCORE_MIDI_OPS` — MuseScore MIDI import operations file (`midi2ly`).
+- `FFMPEG_BIN` — FFmpeg binary (`ly2audio`, audio probing).
+- `SALAMANDER_DIR` — Salamander grand piano samples directory (default: `salamander/` next to the project).
+- `MUSCRIPTOR_MODEL` — MuScriptor model size (default `large`).
 - `MUSCRIPTOR_TORCH_BACKEND` — uvx `--torch-backend` value (default `cu128` on Windows, unset elsewhere).
-- `MUSCRIPTOR_BIN` — path to a locally installed `muscriptor` binary (overrides `uvx`).
+- `MUSCRIPTOR_BIN` — path to a locally installed `muscriptor` binary (overrides `uvx`; run as `$MUSCRIPTOR_BIN transcribe ...`).
 - `MUSCRIPTOR_INSTRUMENTS` — MuScriptor `--instruments` value (default `acoustic_piano`; set empty to disable conditioning).
+- `MUSCRIPTOR_SKIP_BEAT_CHECKPOINT` — set to `1` to skip the beat_this checkpoint prefetch.
 
-If MuScriptor stops with a Hugging Face gating/authentication error, audio2ly prints the accept-license page for the selected model and `uvx hf auth login`, then exits without writing a partial `transcribed.mid`.
+### MuScriptor limitations and license
 
-MuScriptor's tempo/meter detection also needs beat_this's `final0` checkpoint on first use (cached by torch.hub at `~/.cache/torch/hub/checkpoints/beat_this-final0.ckpt`, about 81 MB). audio2ly prefetches that same official file with a known SHA-256 check. If the checkpoint host's TLS certificate fails verification (for example an expired certificate), it retries that download without certificate verification and still verifies the pinned hash before MuScriptor uses it.
+MuScriptor code is MIT licensed; its model weights are **CC BY-NC 4.0**, gated on Hugging Face, and intended here for personal non-commercial use. Weights are downloaded and cached automatically on first use by MuScriptor (under `~/.cache/muscriptor/`); nothing is vendored into this repository. You must accept the license once per model size (for example https://huggingface.co/MuScriptor/muscriptor-large) and authenticate (`uvx hf auth login`, or `HF_TOKEN`).
 
-## Output Artifacts
+Known transcription limitations: no velocity information (every note has the same velocity); no pedal track; audio is processed in 5-second chunks, so sustained notes crossing chunk boundaries can be split or re-attacked and durations can be shredded (mitigated by cleaning's merge threshold); same-pitch overlapping notes are merged by MuScriptor's tokenizer; output may contain multiple instrument tracks (default `--instruments acoustic_piano` restricts decoding to piano); beat/meter detection is best-effort and falls back to a placeholder 120 BPM with no time signature when no beats are found.
 
+## Typical end-to-end flow
+
+Each stage is atomic and independently callable. A typical flow:
+
+```bash
+uv run audio2midi "白桦林"                      # -> sheet/白桦林/<target>/transcribed.mid + audio2midi.report.json
+uv run midi2ly "../sheet/白桦林/<target>/transcribed.mid"   # cleaning auto-enables via sibling report
+uv run ly2audio "../sheet/白桦林/<target>/<title>.mid"      # only after compiling <title>.ly to MIDI
 ```
-sheet/<name>/
-├── <name> (<source>).*          # authoritative input files (never modified by tools)
-└── <name> (<source>)/
-    ├── <downloaded audio>.mp3   # audio2ly URL downloads only
-    ├── transcribed.mid          # raw MuScriptor output (audio2ly)
-    ├── cleaned.mid              # cleaned piano MIDI fed to midi2ly (audio2ly)
-    ├── transcription.json       # model/command/timing/track/cleaning report (audio2ly)
-    ├── <name> (<source>).ly     # Generated LilyPond score
-    ├── <name> (<source>).expressive.mid / .wav / .mp3
-    ├── structured.musicxml      # MuseScore structuring output (midi2ly / audio2ly)
-    ├── chunks/                  # Segmented MusicXML chunks
-    └── lilypond_chunks/         # Engraved LilyPond chunks
-```
+
+The `midi2ly` run uses the raw `transcribed.mid` and its sibling `audio2midi.report.json`; changing a `midi2ly` option (for example `--merge-gap-ms`) only needs `midi2ly` re-run, and `midi2ly.report.json` then reflects the new effective parameter.
 
 ## Layout
 
 ```
 src/
-├── ly2music/       # LilyPond + MIDI -> expressive piano MP3
-├── music2ly/       # shared MusicXML / MusicXML->LilyPond core, config + target selection
-├── midi2ly/        # MIDI -> MusicXML -> LilyPond
-└── audio2ly/       # audio -> MuScriptor -> cleaned MIDI -> midi2ly -> LilyPond
-salamander/         # Salamander grand piano samples (ly2music)
-tests/              # all tool tests
+├── pianocore/       # shared config, target selection, MusicXML / MusicXML->LilyPond core, atomic/report helpers
+├── audio2midi/      # audio (or YouTube URL) -> raw MuScriptor MIDI
+├── midi2ly/         # MIDI -> (optional cleaning) -> MuseScore -> MusicXML chunks -> LilyPond
+└── ly2audio/        # LilyPond + MIDI -> expressive piano MP3
+salamander/          # Salamander grand piano samples (ly2audio)
+tests/               # all tool tests
 ```
 
 ## Testing

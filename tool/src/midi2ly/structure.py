@@ -1,4 +1,4 @@
-"""MIDI → MusicXML structuring via MuseScore CLI.
+"""MIDI -> MusicXML structuring via MuseScore CLI.
 
 MuseScore's MIDI importer does what music21 cannot for piano transcriptions:
 real tempo/time-signature inference, hand assignment across two staves,

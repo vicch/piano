@@ -1,15 +1,15 @@
 [project]
 name = "tool"
 version = "0.1.0"
-description = "Music tooling: ly2music (LilyPond/MIDI to expressive piano MP3), midi2ly (MIDI), and audio2ly (audio transcription) over a shared core"
+description = "Piano tooling: three atomic stages (audio2midi, midi2ly, ly2audio) over the shared pianocore library"
 readme = "README.md"
 requires-python = ">=3.10,<3.13"
 # Shared core: MusicXML handling + deterministic MusicXML->LilyPond translation
-# engine, plus ly2music's score interpretation, performance engine and renderer.
+# engine, plus ly2audio's score interpretation, performance engine and renderer.
 # midi2ly needs no extra Python deps beyond the core: it drives the external
 # MuseScore CLI (mscore) and reuses music21 from the core. Heavy, tool-specific
 # deps live in the extras below and are imported lazily, so installing one
-# tool's extra never drags in the other tool's stack.
+# stage's extra never drags in the other stage's stack.
 dependencies = [
     "mido>=1.3.0",
     "music21>=9.1.0",
@@ -19,7 +19,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# audio2ly: optional YouTube URL download. MuScriptor itself stays external
+# audio2midi: optional YouTube URL download. MuScriptor itself stays external
 # (run via uvx) and is never a Python dependency here.
 audio = [
     "yt-dlp>=2024.1.1",
@@ -29,9 +29,9 @@ dev = [
 ]
 
 [project.scripts]
-ly2music = "ly2music.cli:main"
+audio2midi = "audio2midi.cli:main"
 midi2ly = "midi2ly.cli:main"
-audio2ly = "audio2ly.cli:main"
+ly2audio = "ly2audio.cli:main"
 
 [build-system]
 requires = ["setuptools>=61"]

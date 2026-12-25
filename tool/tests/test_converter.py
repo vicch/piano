@@ -1,7 +1,7 @@
 from pathlib import Path
 import pytest
 
-from music2ly.converter import (
+from pianocore.converter import (
     ChordIR,
     ChordRule,
     ClefChangeIR,

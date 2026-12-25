@@ -15,17 +15,17 @@ if ! command -v uv >/dev/null 2>&1; then
 fi
 
 # Shared core + dev. midi2ly needs no extra Python deps (it drives the
-# external MuseScore CLI). audio2ly runs MuScriptor externally via uvx; for
+# external MuseScore CLI). audio2midi runs MuScriptor externally via uvx; for
 # YouTube URL downloads use: uv sync --extra audio
 uv sync --extra dev
 
 if [[ ! -f .env ]]; then
   cp .env.example .env
-  echo "Created .env from .env.example — set MSCORE_BIN there if MuseScore is not on PATH."
+  echo "Created .env from .env.example - set MSCORE_BIN there if MuseScore is not on PATH."
 fi
 
 echo ""
 echo "Setup complete."
 echo "  1. Put input files in sheet/<Piece>/ (e.g. sheet/My Song/My Song.mid)"
-echo "  2. Run a tool, e.g.: uv run midi2ly \"My Song\" or uv run ly2music \"My Song\""
+echo "  2. Run a stage, e.g.: uv run audio2midi \"My Song\" or uv run midi2ly \"My Song\" or uv run ly2audio \"My Song\""
 

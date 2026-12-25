@@ -1,12 +1,21 @@
+from __future__ import annotations
+
+import hashlib
+import json
 from pathlib import Path
+
 import music21
 import pytest
 
 from midi2ly.cli import build_parser, main
+from midi2ly.clean import clean_midi
 from midi2ly.models import MidiPaths, find_input_midi_files
-from midi2ly.pipeline import run_pipeline
+from midi2ly.pipeline import cleaning_decision, run_pipeline
 from midi2ly.structure import StructureResult, _mscore_command, resolve_midi_ops_file
-from music2ly.config import Config
+from pianocore.midi_analysis import analyze_midi, collect_meta
+from pianocore.config import Config
+
+from midi_helpers import TEMPO_120, read_control_changes, read_notes, read_pitchwheels, write_midi
 
 
 def _create_sample_parts(note_t: str, note_b: str, measure_count: int = 4):
@@ -27,10 +36,16 @@ def _create_sample_parts(note_t: str, note_b: str, measure_count: int = 4):
     return p1, p2
 
 
-def _mock_structure_factory(calls: list | None = None, ops_files: list | None = None):
+def _mock_structure_factory(
+    calls: list | None = None,
+    ops_files: list | None = None,
+    fail: bool = False,
+):
     def mock_midi_to_musicxml(
         midi_path, musicxml_path, *, mscore_bin=None, timeout=120.0, midi_ops_file=None
     ):
+        if fail:
+            raise RuntimeError("MuseScore exploded")
         if calls is not None:
             calls.append(Path(midi_path).name)
         if ops_files is not None:
@@ -53,8 +68,30 @@ def _mock_structure_factory(calls: list | None = None, ops_files: list | None = 
 
 def _mock_translate_all_chunks(chunks, config, lilypond_chunks_dir, output_path, **kwargs):
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    output_path.write_text(f'% Title: {kwargs.get("title")}\n\\score {{ }}\n', encoding="utf-8")
+    output_path.write_text(
+        f'% Title: {kwargs.get("title")}\n\\score {{ }}\n', encoding="utf-8"
+    )
     return output_path
+
+
+def _basic_midi(path: Path) -> Path:
+    write_midi(
+        path,
+        [
+            {
+                "name": "acoustic piano",
+                "program": 0,
+                "notes": [(0, 480, 60, 100), (490, 480, 60, 100), (960, 480, 64, 100)],
+            }
+        ],
+        time_signature=(3, 4),
+    )
+    return path
+
+
+# ---------------------------------------------------------------------------
+# CLI parsing
+# ---------------------------------------------------------------------------
 
 
 def test_cli_parser_defaults():
@@ -62,111 +99,507 @@ def test_cli_parser_defaults():
     args = parser.parse_args(["Foo Bar"])
     assert args.target == "Foo Bar"
     assert args.title is None
+    assert args.select is None
     assert args.chunk_seconds == 20.0
-    assert args.steps == {"all"}
+    assert args.clean is None
+    assert args.merge_gap_ms == 30.0
+    assert args.min_note_ms == 30.0
     assert args.midi_ops is None
     assert args.midi_measures_2x_less is True
+    assert args.env_file is None
+    assert not hasattr(args, "steps")
+    assert not hasattr(args, "resume")
 
 
 def test_cli_parser_custom_options():
     parser = build_parser()
-    args = parser.parse_args([
-        "path/to/dir",
-        "--title", "Custom Title",
-        "--chunk-seconds", "15",
-        "--steps", "musicxml",
-        "--resume",
-        "--midi-ops", "ops.xml",
-        "--no-midi-measures-2x-less",
-    ])
+    args = parser.parse_args(
+        [
+            "path/to/dir",
+            "--title",
+            "Custom Title",
+            "--chunk-seconds",
+            "15",
+            "--clean",
+            "--merge-gap-ms",
+            "40",
+            "--min-note-ms",
+            "20",
+            "--midi-ops",
+            "ops.xml",
+            "--no-midi-measures-2x-less",
+            "--env-file",
+            "my.env",
+        ]
+    )
     assert args.target == "path/to/dir"
     assert args.title == "Custom Title"
     assert args.chunk_seconds == 15.0
-    assert args.steps == {"musicxml"}
-    assert args.resume is True
+    assert args.clean is True
+    assert args.merge_gap_ms == 40.0
+    assert args.min_note_ms == 20.0
     assert args.midi_ops == Path("ops.xml")
     assert args.midi_measures_2x_less is False
+    assert args.env_file == Path("my.env")
 
 
-def test_cli_parser_rejects_unknown_steps():
+def test_cli_parser_no_clean_and_rejects_removed_options():
     parser = build_parser()
-    with pytest.raises(SystemExit):
-        parser.parse_args(["Foo Bar", "--steps", "extract,transcribe"])
+    assert parser.parse_args(["Foo", "--no-clean"]).clean is False
+    for removed in (["--steps", "musicxml"], ["--resume"]):
+        with pytest.raises(SystemExit):
+            parser.parse_args(["Foo", *removed])
 
 
-def test_run_pipeline_end_to_end(tmp_path, monkeypatch):
-    monkeypatch.chdir(tmp_path)
-    piece_dir = tmp_path / "sheet" / "Moonlight"
-    piece_dir.mkdir(parents=True)
-    work_dir = piece_dir / "Moonlight"
-    work_dir.mkdir(parents=True)
-    (piece_dir / "Moonlight.mid").write_text("fake midi")
+# ---------------------------------------------------------------------------
+# Cleaning
+# ---------------------------------------------------------------------------
 
-    monkeypatch.setattr(
-        "midi2ly.pipeline.midi_to_musicxml", _mock_structure_factory()
+
+def test_clean_selects_piano_and_drops_other_tracks(tmp_path):
+    raw = write_midi(
+        tmp_path / "raw.mid",
+        [
+            {
+                "name": "acoustic piano",
+                "program": 0,
+                "notes": [(0, 240, 60, 100), (240, 240, 64, 100)],
+            },
+            {
+                "name": "acoustic guitar",
+                "program": 24,
+                "notes": [(0, 240, 43, 100), (120, 240, 47, 100)],
+            },
+        ],
     )
-    monkeypatch.setattr("midi2ly.pipeline.translate_all_chunks", _mock_translate_all_chunks)
+    cleaned = tmp_path / "cleaned.mid"
+    stats = clean_midi(raw, cleaned)
 
-    paths, title = MidiPaths.from_target("Moonlight")
-    config = Config.load(chunk_seconds=20.0)
+    assert stats["raw_notes"] == 4
+    assert stats["selected_notes"] == 2
+    assert stats["clean_notes"] == 2
+    assert [t["name"] for t in stats["selected_tracks"]] == ["acoustic piano"]
+    assert stats["dropped_tracks"] == [
+        {
+            "index": 2,
+            "name": "acoustic guitar",
+            "program": 24,
+            "note_count": 2,
+            "unclosed_notes_closed": 0,
+            "preserved_controllers": 0,
+        }
+    ]
+    assert stats["piano_track_fallback"] is False
+    assert [n[0] for n in read_notes(cleaned)] == [60, 64]
+    midi = __import__("mido").MidiFile(str(cleaned))
+    piano_track = midi.tracks[1]
+    assert piano_track[0].type == "track_name" and piano_track[0].name == "Piano"
+    assert any(m.type == "program_change" and m.program == 0 for m in piano_track)
 
-    result_paths = run_pipeline(paths, config, title=title)
 
-    assert (work_dir / "structured.musicxml").exists()
-    assert (work_dir / "chunks" / "chunk_001.musicxml").exists()
-    assert (work_dir / "Moonlight.ly").exists()
-    assert "% Title: Moonlight" in (work_dir / "Moonlight.ly").read_text(encoding="utf-8")
-
-
-def test_run_pipeline_reads_external_midi_in_place(tmp_path, monkeypatch):
-    monkeypatch.chdir(tmp_path)
-    midi_file = tmp_path / "downloads" / "My Song.mid"
-    midi_file.parent.mkdir(parents=True)
-    midi_file.write_text("fake midi")
-
-    monkeypatch.setattr(
-        "midi2ly.pipeline.midi_to_musicxml", _mock_structure_factory()
+def test_clean_merges_shredded_overlapping_and_close_notes(tmp_path):
+    raw = write_midi(
+        tmp_path / "raw.mid",
+        [
+            {
+                "name": "acoustic piano",
+                "program": 0,
+                "notes": [
+                    (0, 480, 60, 100),
+                    (490, 480, 60, 100),
+                    (0, 480, 64, 100),
+                    (672, 480, 64, 100),
+                    (0, 400, 67, 100),
+                    (200, 400, 67, 100),
+                ],
+            }
+        ],
     )
-    monkeypatch.setattr("midi2ly.pipeline.translate_all_chunks", _mock_translate_all_chunks)
+    cleaned = tmp_path / "cleaned.mid"
+    stats = clean_midi(raw, cleaned, merge_gap_ms=30.0, min_note_ms=30.0)
 
-    paths, title = MidiPaths.from_target(midi_file)
-    config = Config.load()
+    assert stats["merges"] == 2
+    assert stats["clean_notes"] == 4
+    notes = read_notes(cleaned)
+    by_pitch: dict[int, list[tuple[int, int]]] = {}
+    for pitch, start, end in notes:
+        by_pitch.setdefault(pitch, []).append((start, end))
+    assert by_pitch[60] == [(0, 970)]
+    assert by_pitch[64] == [(0, 480), (672, 1152)]
+    assert by_pitch[67] == [(0, 600)]
 
-    run_pipeline(paths, config, title=title)
-
-    work_dir = (tmp_path / "downloads" / "My Song").resolve()
-    assert midi_file.read_text() == "fake midi"
-    assert not (work_dir / "My Song.mid").exists()
-    assert (work_dir / "structured.musicxml").exists()
-    assert (work_dir / "My Song.ly").exists()
+    cleaned_wide = tmp_path / "cleaned_wide.mid"
+    wide = clean_midi(raw, cleaned_wide, merge_gap_ms=300.0, min_note_ms=30.0)
+    assert wide["merges"] == 3
+    assert wide["clean_notes"] == 3
 
 
-def test_run_pipeline_resume_skips_existing(tmp_path, monkeypatch):
-    monkeypatch.chdir(tmp_path)
-    piece_dir = tmp_path / "sheet" / "ResumeTest"
+def test_clean_drops_short_notes_without_velocity_filtering(tmp_path):
+    raw = write_midi(
+        tmp_path / "raw.mid",
+        [
+            {
+                "name": "acoustic piano",
+                "program": 0,
+                "notes": [(0, 10, 60, 100), (0, 48, 64, 1)],
+            }
+        ],
+    )
+    cleaned = tmp_path / "cleaned.mid"
+    stats = clean_midi(raw, cleaned, min_note_ms=30.0)
+    assert stats["dropped_short_notes"] == 1
+    assert stats["clean_notes"] == 1
+    assert read_notes(cleaned) == [(64, 0, 48)]
+
+
+def test_clean_falls_back_to_all_tracks_when_no_piano_identifiable(tmp_path):
+    raw = write_midi(
+        tmp_path / "raw.mid",
+        [
+            {"name": "string ensemble", "program": 48, "notes": [(0, 240, 60, 100)]},
+            {"name": "flute", "program": 73, "notes": [(0, 240, 67, 100)]},
+        ],
+    )
+    cleaned = tmp_path / "cleaned.mid"
+    stats = clean_midi(raw, cleaned)
+    assert stats["piano_track_fallback"] is True
+    assert "No track identifiable as piano" in stats["piano_track_fallback_reason"]
+    assert stats["dropped_tracks"] == []
+    assert stats["selected_notes"] == 2
+    assert stats["clean_notes"] == 2
+    assert sorted(n[0] for n in read_notes(cleaned)) == [60, 67]
+
+
+def test_clean_preserves_tempo_map_time_and_key_signature(tmp_path):
+    raw = write_midi(
+        tmp_path / "raw.mid",
+        [{"name": "acoustic piano", "program": 0, "notes": [(0, 240, 60, 100)]}],
+        tempo_events=[(0, TEMPO_120), (480, 750000)],
+        time_signature=(6, 8),
+        key_signature="D",
+    )
+    cleaned = tmp_path / "cleaned.mid"
+    clean_midi(raw, cleaned)
+
+    meta = collect_meta(__import__("mido").MidiFile(str(cleaned)))
+    assert meta["tempo_events"] == [(0, TEMPO_120), (480, 750000)]
+    assert meta["time_signature_events"] == [
+        {"tick": 0, "numerator": 6, "denominator": 8}
+    ]
+    assert meta["key_signature_events"] == [{"tick": 0, "key": "D"}]
+    info = analyze_midi(cleaned)
+    assert info["detected_tempo_bpm"] == 120.0
+    assert info["detected_time_signature"] == "6/8"
+
+
+def test_clean_reports_pedal_absence(tmp_path):
+    raw = write_midi(
+        tmp_path / "raw.mid",
+        [{"name": "acoustic piano", "program": 0, "notes": [(0, 240, 60, 100)]}],
+    )
+    stats = clean_midi(raw, tmp_path / "cleaned.mid")
+    assert stats["pedal"]["present_in_raw"] is False
+    assert stats["pedal"]["preserved"] is False
+    assert stats["pedal"]["added"] is False
+    assert "no pedal" in stats["pedal"]["note"].lower()
+    assert stats["preserved_controllers"]["preserved_total"] == 0
+
+
+def test_clean_preserves_pedal_and_performance_controllers(tmp_path):
+    raw = write_midi(
+        tmp_path / "raw.mid",
+        [
+            {
+                "name": "acoustic piano",
+                "program": 0,
+                "notes": [(0, 240, 60, 100), (480, 240, 64, 100)],
+                "controls": [(0, 64, 127), (400, 64, 0), (500, 7, 100)],
+                "pitchwheel": [(100, 1024), (600, 0)],
+            },
+            {
+                "name": "acoustic guitar",
+                "program": 24,
+                "notes": [(0, 240, 43, 100)],
+                "controls": [(0, 11, 90)],
+            },
+        ],
+        time_signature=(4, 4),
+    )
+    cleaned = tmp_path / "cleaned.mid"
+    stats = clean_midi(raw, cleaned)
+
+    assert stats["pedal"]["present_in_raw"] is True
+    assert stats["pedal"]["preserved"] is True
+    assert stats["pedal"]["event_count"] == 2
+    assert stats["pedal"]["added"] is False
+    assert "Preserved 2" in stats["pedal"]["note"]
+    preserved = stats["preserved_controllers"]
+    assert preserved["preserved_total"] == 5
+    by_control = {item["control"]: item for item in preserved["control_changes"]}
+    assert by_control[64]["name"] == "sustain_pedal"
+    assert by_control[64]["count"] == 2
+    assert by_control[7]["count"] == 1
+    assert preserved["pitchwheel_events"] == 2
+
+    assert read_control_changes(cleaned) == [
+        (64, 127, 0, 0),
+        (64, 0, 400, 0),
+        (7, 100, 500, 0),
+    ]
+    assert read_pitchwheels(cleaned) == [(1024, 100), (0, 600)]
+    # Controllers from the dropped guitar track are not preserved.
+    assert all(control != 11 for control, _v, _t, _c in read_control_changes(cleaned))
+
+
+def test_clean_closes_unclosed_notes_at_track_end(tmp_path):
+    raw = write_midi(
+        tmp_path / "raw.mid",
+        [
+            {
+                "name": "acoustic piano",
+                "program": 0,
+                "notes": [
+                    (0, 960, 64, 100),
+                    (0, None, 60, 100),  # note_on with no note_off
+                    (480, None, 67, 100),  # another unclosed note
+                ],
+            }
+        ],
+    )
+    cleaned = tmp_path / "cleaned.mid"
+    stats = clean_midi(raw, cleaned)
+    assert stats["unclosed_notes_closed"] == 2
+    assert stats["selected_tracks"][0]["unclosed_notes_closed"] == 2
+    notes = read_notes(cleaned)
+    # Both unclosed notes are closed at the track end (tick 960).
+    assert (60, 0, 960) in notes
+    assert (67, 480, 960) in notes
+    assert (64, 0, 960) in notes
+
+
+# ---------------------------------------------------------------------------
+# Cleaning decision (auto-detection and flag overrides)
+# ---------------------------------------------------------------------------
+
+
+def test_cleaning_decision_auto_and_flags(tmp_path):
+    midi = tmp_path / "transcribed.mid"
+    midi.write_bytes(b"x")
+    ran, reason, has_report = cleaning_decision(midi, None)
+    assert ran is False and "no audio2midi.report.json" in reason and has_report is False
+
+    (tmp_path / "audio2midi.report.json").write_text("{}", encoding="utf-8")
+    ran, reason, has_report = cleaning_decision(midi, None)
+    assert ran is True and "audio2midi.report.json found" in reason and has_report is True
+
+    ran, reason, _ = cleaning_decision(midi, False)
+    assert ran is False and "flag" in reason
+    ran, reason, _ = cleaning_decision(midi, True)
+    assert ran is True and "flag" in reason
+
+    (tmp_path / "audio2midi.report.json").unlink()
+    ran, reason, _ = cleaning_decision(midi, True)
+    assert ran is True and "flag" in reason
+
+
+# ---------------------------------------------------------------------------
+# Pipeline
+# ---------------------------------------------------------------------------
+
+
+def _prepare_piece(tmp_path: Path, name: str, *, midi_name: str | None = None) -> tuple[Path, Path]:
+    piece_dir = tmp_path / "sheet" / name
     piece_dir.mkdir(parents=True)
-    work_dir = piece_dir / "ResumeTest"
+    work_dir = piece_dir / name
     work_dir.mkdir(parents=True)
-    (piece_dir / "ResumeTest.mid").write_text("fake midi")
+    midi_name = midi_name or f"{name}.mid"
+    _basic_midi(piece_dir / midi_name)
+    return piece_dir, work_dir
+
+
+def test_run_pipeline_manual_midi_cleaning_off_by_default(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    piece_dir, work_dir = _prepare_piece(tmp_path, "Moonlight")
 
     structure_calls: list[str] = []
     monkeypatch.setattr(
         "midi2ly.pipeline.midi_to_musicxml", _mock_structure_factory(structure_calls)
     )
     monkeypatch.setattr("midi2ly.pipeline.translate_all_chunks", _mock_translate_all_chunks)
+    monkeypatch.setattr(
+        "midi2ly.pipeline.resolve_mscore_binary", lambda override: Path("mscore")
+    )
+    monkeypatch.setattr(
+        "midi2ly.pipeline.command_version", lambda *a, **k: "MuseScore4 4.7.4"
+    )
 
-    paths, title = MidiPaths.from_target("ResumeTest")
+    paths, title = MidiPaths.from_target("Moonlight")
     config = Config.load(chunk_seconds=20.0)
-
-    # First run creates everything
     run_pipeline(paths, config, title=title)
-    assert structure_calls == ["ResumeTest.mid"]
-    assert (work_dir / "ResumeTest.ly").exists()
 
-    # Second run with --resume skips both steps (artifacts already exist)
-    paths2, title2 = MidiPaths.from_target("ResumeTest")
-    run_pipeline(paths2, config, title=title2, resume=True)
-    assert structure_calls == ["ResumeTest.mid"]
+    assert structure_calls == ["Moonlight.mid"]
+    assert (work_dir / "structured.musicxml").exists()
+    assert (work_dir / "chunks" / "chunk_001.musicxml").exists()
+    assert (work_dir / "Moonlight.ly").exists()
+    assert "% Title: Moonlight" in (work_dir / "Moonlight.ly").read_text(encoding="utf-8")
+    assert not (work_dir / "cleaned.mid").exists()
+
+    report = json.loads((work_dir / "midi2ly.report.json").read_text(encoding="utf-8"))
+    assert report["stage"] == "midi2ly"
+    assert report["status"] == "ok"
+    assert report["parameters"]["clean"] is False
+    assert report["parameters"]["clean_flag"] is None
+    assert report["parameters"]["merge_gap_ms"] == 30.0
+    assert report["parameters"]["min_note_ms"] == 30.0
+    assert report["parameters"]["chunk_seconds"] == 20.0
+    assert report["parameters"]["midi_measures_2x_less"] is True
+    cleaning = report["statistics"]["cleaning"]
+    assert cleaning["ran"] is False
+    assert "auto: no audio2midi.report.json" in cleaning["reason"]
+    assert cleaning["stats"] is None
+    names = {item["name"] for item in report["available_parameters"]}
+    assert {"--clean/--no-clean", "--merge-gap-ms", "--min-note-ms", "--chunk-seconds"} <= names
+    assert all("description" in item and "default" in item for item in report["available_parameters"])
+    source = piece_dir / "Moonlight.mid"
+    assert report["inputs"][0]["path"] == str(source.resolve())
+    assert report["inputs"][0]["sha256"] == hashlib.sha256(source.read_bytes()).hexdigest()
+    output_paths = {entry["path"] for entry in report["outputs"]}
+    assert str((work_dir / "Moonlight.ly").resolve()) in output_paths
+    assert str((work_dir / "structured.musicxml").resolve()) in output_paths
+    assert str((work_dir / "chunks" / "chunk_001.musicxml").resolve()) in output_paths
+    assert all("sha256" in entry and "size" in entry for entry in report["outputs"])
+    assert report["external_tools"]["musescore"]["version"] == "MuseScore4 4.7.4"
+
+
+def test_run_pipeline_auto_enables_cleaning_when_audio2midi_report_is_sibling(
+    tmp_path, monkeypatch
+):
+    monkeypatch.chdir(tmp_path)
+    piece_dir = tmp_path / "sheet" / "AutoSong"
+    piece_dir.mkdir(parents=True)
+    source_midi = _basic_midi(piece_dir / "transcribed.mid")
+    (piece_dir / "audio2midi.report.json").write_text(
+        json.dumps({"stage": "audio2midi"}), encoding="utf-8"
+    )
+
+    structure_calls: list[str] = []
+    monkeypatch.setattr(
+        "midi2ly.pipeline.midi_to_musicxml", _mock_structure_factory(structure_calls)
+    )
+    monkeypatch.setattr("midi2ly.pipeline.translate_all_chunks", _mock_translate_all_chunks)
+    monkeypatch.setattr(
+        "midi2ly.pipeline.resolve_mscore_binary", lambda override: Path("mscore")
+    )
+    monkeypatch.setattr("midi2ly.pipeline.command_version", lambda *a, **k: None)
+
+    paths, title = MidiPaths.from_target(source_midi)
+    work_dir = piece_dir / "transcribed"
+    config = Config.load()
+    run_pipeline(paths, config, title=title)
+
+    assert structure_calls == ["cleaned.mid"]
+    assert (work_dir / "cleaned.mid").exists()
+    assert (work_dir / "transcribed.ly").exists()
+    report = json.loads((work_dir / "midi2ly.report.json").read_text(encoding="utf-8"))
+    assert report["parameters"]["clean"] is True
+    cleaning = report["statistics"]["cleaning"]
+    assert cleaning["ran"] is True
+    assert "auto: audio2midi.report.json found" in cleaning["reason"]
+    assert cleaning["stats"]["raw_notes"] == 3
+    assert cleaning["stats"]["merges"] == 1
+    assert cleaning["stats"]["clean_notes"] == 2
+    cleaned_path = str((work_dir / "cleaned.mid").resolve())
+    assert cleaned_path in {entry["path"] for entry in report["outputs"]}
+
+
+def test_run_pipeline_clean_flag_overrides_auto_detection(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    piece_dir = tmp_path / "sheet" / "Override"
+    piece_dir.mkdir(parents=True)
+    source_midi = _basic_midi(piece_dir / "Override.mid")
+    (piece_dir / "audio2midi.report.json").write_text("{}", encoding="utf-8")
+
+    structure_calls: list[str] = []
+    monkeypatch.setattr(
+        "midi2ly.pipeline.midi_to_musicxml", _mock_structure_factory(structure_calls)
+    )
+    monkeypatch.setattr("midi2ly.pipeline.translate_all_chunks", _mock_translate_all_chunks)
+    monkeypatch.setattr(
+        "midi2ly.pipeline.resolve_mscore_binary", lambda override: Path("mscore")
+    )
+    monkeypatch.setattr("midi2ly.pipeline.command_version", lambda *a, **k: None)
+
+    paths, title = MidiPaths.from_target(source_midi)
+    work_dir = piece_dir / "Override"
+    run_pipeline(paths, Config.load(), title=title, clean=False, merge_gap_ms=45.0)
+    assert structure_calls == ["Override.mid"]
+    assert not (work_dir / "cleaned.mid").exists()
+    report = json.loads((work_dir / "midi2ly.report.json").read_text(encoding="utf-8"))
+    assert report["parameters"]["clean"] is False
+    assert report["parameters"]["clean_flag"] is False
+    assert report["parameters"]["merge_gap_ms"] == 45.0
+    cleaning = report["statistics"]["cleaning"]
+    assert cleaning["ran"] is False
+    assert "flag: --no-clean" in cleaning["reason"]
+
+    # Rerun with --clean forced on and a changed merge gap.
+    structure_calls.clear()
+    paths, title = MidiPaths.from_target(source_midi)
+    run_pipeline(paths, Config.load(), title=title, clean=True, merge_gap_ms=500.0)
+    assert structure_calls == ["cleaned.mid"]
+    assert (work_dir / "cleaned.mid").exists()
+    report = json.loads((work_dir / "midi2ly.report.json").read_text(encoding="utf-8"))
+    assert report["parameters"]["clean"] is True
+    assert report["parameters"]["clean_flag"] is True
+    assert report["parameters"]["merge_gap_ms"] == 500.0
+    assert report["statistics"]["cleaning"]["ran"] is True
+    assert "flag: --clean" in report["statistics"]["cleaning"]["reason"]
+    assert report["statistics"]["cleaning"]["stats"]["merge_gap_ms"] == 500.0
+    assert report["statistics"]["cleaning"]["stats"]["merges"] == 1
+
+
+def test_run_pipeline_failure_deletes_stale_outputs_and_writes_failed_report(
+    tmp_path, monkeypatch
+):
+    monkeypatch.chdir(tmp_path)
+    piece_dir, work_dir = _prepare_piece(tmp_path, "Boom")
+    (work_dir / "Boom.ly").write_text("stale", encoding="utf-8")
+
+    monkeypatch.setattr(
+        "midi2ly.pipeline.midi_to_musicxml", _mock_structure_factory(fail=True)
+    )
+    monkeypatch.setattr("midi2ly.pipeline.translate_all_chunks", _mock_translate_all_chunks)
+
+    paths, title = MidiPaths.from_target("Boom")
+    with pytest.raises(RuntimeError, match="MuseScore exploded"):
+        run_pipeline(paths, Config.load(), title=title)
+    assert not (work_dir / "Boom.ly").exists()
+    assert list(work_dir.glob("*.tmp*")) == []
+    report = json.loads((work_dir / "midi2ly.report.json").read_text(encoding="utf-8"))
+    assert report["status"] == "failed"
+    assert "MuseScore exploded" in report["error"]
+
+
+def test_run_pipeline_reads_external_midi_in_place(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    midi_file = _basic_midi(tmp_path / "downloads" / "My Song.mid")
+
+    monkeypatch.setattr("midi2ly.pipeline.midi_to_musicxml", _mock_structure_factory())
+    monkeypatch.setattr("midi2ly.pipeline.translate_all_chunks", _mock_translate_all_chunks)
+    monkeypatch.setattr(
+        "midi2ly.pipeline.resolve_mscore_binary", lambda override: Path("mscore")
+    )
+    monkeypatch.setattr("midi2ly.pipeline.command_version", lambda *a, **k: None)
+
+    original = midi_file.read_bytes()
+    paths, title = MidiPaths.from_target(midi_file)
+    run_pipeline(paths, Config.load(), title=title)
+
+    work_dir = (tmp_path / "downloads" / "My Song").resolve()
+    assert midi_file.read_bytes() == original
+    assert not (work_dir / "My Song.mid").exists()
+    assert (work_dir / "structured.musicxml").exists()
+    assert (work_dir / "My Song.ly").exists()
 
 
 def test_run_pipeline_no_midi_raises(tmp_path, monkeypatch):
@@ -175,28 +608,52 @@ def test_run_pipeline_no_midi_raises(tmp_path, monkeypatch):
     work_dir.mkdir(parents=True)
 
     paths, title = MidiPaths.from_target("Empty")
-    config = Config.load()
-
     with pytest.raises(FileNotFoundError, match="No MIDI file found"):
-        run_pipeline(paths, config, title=title)
+        run_pipeline(paths, Config.load(), title=title)
 
 
 def test_main_cli(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    piece_dir = tmp_path / "sheet" / "CliSong"
-    piece_dir.mkdir(parents=True)
-    work_dir = piece_dir / "CliSong"
-    work_dir.mkdir(parents=True)
-    (piece_dir / "CliSong.mid").write_text("fake midi")
+    piece_dir, work_dir = _prepare_piece(tmp_path, "CliSong")
 
-    monkeypatch.setattr(
-        "midi2ly.pipeline.midi_to_musicxml", _mock_structure_factory()
-    )
+    monkeypatch.setattr("midi2ly.pipeline.midi_to_musicxml", _mock_structure_factory())
     monkeypatch.setattr("midi2ly.pipeline.translate_all_chunks", _mock_translate_all_chunks)
+    monkeypatch.setattr(
+        "midi2ly.pipeline.resolve_mscore_binary", lambda override: Path("mscore")
+    )
+    monkeypatch.setattr("midi2ly.pipeline.command_version", lambda *a, **k: None)
 
     exit_code = main(["CliSong"])
     assert exit_code == 0
     assert (work_dir / "CliSong.ly").exists()
+    assert (work_dir / "midi2ly.report.json").exists()
+    assert not (work_dir / "cleaned.mid").exists()
+
+
+def test_run_pipeline_refuses_output_overwriting_input(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    piece_dir = tmp_path / "sheet" / "Conflict"
+    work_dir = piece_dir / "target"
+    work_dir.mkdir(parents=True)
+    source = _basic_midi(work_dir / "cleaned.mid")
+    paths = MidiPaths(
+        piece_dir=piece_dir,
+        work_dir=work_dir,
+        source_midi=source,
+        musicxml_path=work_dir / "structured.musicxml",
+        chunks_dir=work_dir / "chunks",
+        lilypond_chunks_dir=work_dir / "lilypond_chunks",
+        output_path=work_dir / "Conflict.ly",
+        target_key="target",
+    )
+    with pytest.raises(ValueError, match="Refusing to overwrite input"):
+        run_pipeline(paths, Config.load(), title="Conflict", clean=True)
+    assert source.exists()
+
+
+# ---------------------------------------------------------------------------
+# Structure helpers
+# ---------------------------------------------------------------------------
 
 
 def test_resolve_midi_ops_file_generated_by_default(tmp_path, monkeypatch):
@@ -232,11 +689,7 @@ def test_mscore_command_includes_ops_flag(tmp_path):
 
 def test_run_pipeline_passes_midi_ops_file(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    piece_dir = tmp_path / "sheet" / "OpsSong"
-    piece_dir.mkdir(parents=True)
-    work_dir = piece_dir / "OpsSong"
-    work_dir.mkdir(parents=True)
-    (piece_dir / "OpsSong.mid").write_text("fake midi")
+    piece_dir, work_dir = _prepare_piece(tmp_path, "OpsSong")
 
     ops_files: list = []
     monkeypatch.setattr(
@@ -244,6 +697,10 @@ def test_run_pipeline_passes_midi_ops_file(tmp_path, monkeypatch):
         _mock_structure_factory(ops_files=ops_files),
     )
     monkeypatch.setattr("midi2ly.pipeline.translate_all_chunks", _mock_translate_all_chunks)
+    monkeypatch.setattr(
+        "midi2ly.pipeline.resolve_mscore_binary", lambda override: Path("mscore")
+    )
+    monkeypatch.setattr("midi2ly.pipeline.command_version", lambda *a, **k: None)
 
     paths, title = MidiPaths.from_target("OpsSong")
     config = Config.load(chunk_seconds=20.0)
@@ -253,7 +710,6 @@ def test_run_pipeline_passes_midi_ops_file(tmp_path, monkeypatch):
     assert ops_files[0] is not None
     assert Path(ops_files[0]).exists()
 
-    # Disabled: no ops file is generated, MuseScore runs with defaults
     ops_files.clear()
     config_off = Config.load(chunk_seconds=20.0, midi_measures_2x_less=False)
     (work_dir / "structured.musicxml").unlink()
@@ -269,12 +725,12 @@ def test_find_input_midi_files_skips_derived_midi(tmp_path):
 
     assert find_input_midi_files(work_dir) == [work_dir / "transcription.mid"]
 
-    # Without a real input the derived MIDI is still returned
     (work_dir / "transcription.mid").unlink()
     assert find_input_midi_files(work_dir) == [work_dir / "My Song.mid"]
 
 
-def test_config_load_midi_ops_env(monkeypatch):
+def test_config_load_midi_ops_env(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("MSCORE_MIDI_OPS", "custom_ops.xml")
     config = Config.load()
     assert config.midi_ops_file == Path("custom_ops.xml")
@@ -284,6 +740,3 @@ def test_config_load_midi_ops_env(monkeypatch):
     config = Config.load(midi_measures_2x_less=False)
     assert config.midi_ops_file is None
     assert config.midi_measures_2x_less is False
-
-
-
