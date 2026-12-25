@@ -1,33 +1,35 @@
 # tool
 
-Local Python project for working with piano scores. It ships four CLIs over a shared core (`src/music2ly`, MusicXML structuring, target selection, and deterministic MusicXML-to-LilyPond translation):
+Local Python project for working with piano scores. It ships three CLIs over a shared core (`src/music2ly`, MusicXML structuring helpers, target selection, and deterministic MusicXML-to-LilyPond translation):
 
 - **ly2music** — LilyPond score + MIDI to an expressive solo piano MP3 (score interpretation, performance engine, sampled renderer).
 - **midi2ly** — MIDI piano file to LilyPond (MIDI pipeline).
-- **image2ly** — Sheet music image (PNG/JPG) to LilyPond via OMR (image pipeline).
-- **scanprep** — Raw low-quality scans/photocopies to clean, OMR-ready pages (adaptive image pre-processing for image2ly).
+- **audio2ly** — Solo-piano audio (or a YouTube URL with the optional `audio` extra, or a MIDI file for passthrough) to LilyPond: MuScriptor transcription on the local GPU, MIDI cleaning, then the existing midi2ly structuring/engraving pipeline.
 
 Install dependencies for the tool(s) you need; heavy dependencies are isolated in extras and imported lazily:
 
 ```bash
 uv sync                   # shared core only — everything midi2ly needs (it drives the external MuseScore CLI)
-uv sync --extra image     # image2ly stack (oemer); homr runs externally via `uvx homr`
-uv sync --extra scan      # scanprep stack (opencv-python, numpy, pillow)
-uv sync --extra all       # all stacks
+uv sync --extra audio     # optional YouTube URL download for audio2ly (yt-dlp); MuScriptor itself runs via `uvx`
 uv sync --extra dev       # development and test dependencies (pytest)
 ```
 
 ## Workspace layout
 
-`sheet/<name>/` holds the authoritative, read-only inputs for a piece (`.mid`, `.ly`, source page images, `.pdf`, ...). Each input target is identified by its opaque file stem `<name> (<source>)` (treated verbatim as `title`, never split or parsed). Tools never modify files in the piece directory directly: every generated intermediate and output goes under a sibling directory named after the target:
+`sheet/<name>/` holds the authoritative, read-only inputs for a piece (`.mid`, `.mp3`, `.wav`, `.ly`, `.pdf`, ...). Each input target is identified by its opaque file stem `<name> (<source>)` (treated verbatim as `title`, never split or parsed). Tools never modify files in the piece directory directly: every generated intermediate and output goes under a sibling directory named after the target:
 
 ```
 sheet/<name>/
 ├── <name> (<source_1>).mid      # authoritative file(s) (read-only for tools)
+├── <name> (<source_1>).mp3
 ├── <name> (<source_1>).ly
 ├── <name> (<source_1>)/         # all tool outputs/intermediates for this target
+│   ├── <downloaded audio>.mp3   # audio2ly URL input only (never written to the piece root)
+│   ├── transcribed.mid          # raw MuScriptor output (audio2ly)
+│   ├── cleaned.mid              # cleaned piano MIDI (audio2ly)
+│   ├── transcription.json       # model/command/timing/cleaning report (audio2ly)
 │   ├── <name> (<source_1>).ly
-│   ├── structured.musicxml / recognized.musicxml
+│   ├── structured.musicxml
 │   ├── chunks/                  # intermediate chunks
 │   ├── lilypond_chunks/         # engraved chunks
 │   └── <name> (<source_1>).mp3 / .wav / .expressive.mid
@@ -35,14 +37,14 @@ sheet/<name>/
     └── ...
 ```
 
-A target directory belongs to one source type (either image/scan or audio/MIDI), so `image2ly` and `midi2ly` are never run on the same target. Re-runs overwrite within the target directory. Promote a generated file to `sheet/<name>/` when it becomes the decided input/output for later tools or for the repository.
+A target directory belongs to one input, so a piece normally uses either `audio2ly` (audio input) or `midi2ly` (MIDI input) on a given target; `audio2ly` also accepts a `.mid`/`.midi` file as a passthrough that skips transcription. Re-runs overwrite within the target directory. Promote a generated file to `sheet/<name>/` when it becomes the decided input/output for later tools or for the repository.
 
 ### Multiple targets in one piece
 
-A piece directory may contain more than one variant (for example `v1.mid`/`v1.ly` and `v2.mid`/`v2.ly`, or two numbered page sets). Tools detect the candidate targets automatically:
+A piece directory may contain more than one variant (for example `v1.mid`/`v1.ly` and `v2.mid`/`v2.ly`, or two audio recordings). Tools detect the candidate targets automatically:
 
 - MIDI-based tools (`ly2music`, `midi2ly`) treat each top-level `.mid`/`.midi` stem as one target, paired with a same-stem `.ly` when present.
-- Image-based tools (`image2ly`, `scanprep`) group top-level images into page sets by stripping trailing page numbers (`page1.png`/`page2.png`, `Song (A) 1.png`, or numeric-only `1.png`/`2.png`).
+- `audio2ly` treats each top-level audio file (`.mp3`, `.wav`, `.flac`, `.m4a`, `.ogg`) as one target, paired with a same-stem `.ly` when present; if no audio file is found it falls back to the same MIDI targets as `midi2ly` (passthrough).
 
 When multiple targets are present, interactive runs prompt:
 
@@ -78,34 +80,41 @@ Turns a LilyPond score and its MIDI export into an expressive solo piano **MP3**
 1. **Structure (`musicxml`)** — MuseScore CLI (`mscore`) infers tempo/time signature, assigns hands across two staves, splits polyphonic voices, detects tuplets, and exports grand-staff MusicXML (`structured.musicxml`), then `music21` splits it into manageable chunks in `chunks/`
 2. **Engrave (`lilypond`)** — Deterministic syntax engine translates MusicXML into clean, template-conforming LilyPond notation (`<title>.ly`)
 
-### image2ly pipeline (3 steps)
+### audio2ly pipeline (3 steps)
 
-1. **Recognize (`recognize`)** — Optical Music Recognition on the selected page images in natural page order via `homr` (default, run via `uvx homr`) or `oemer` → `recognized_001.musicxml`, `recognized_002.musicxml`, ... and merged `recognized.musicxml`
-2. **Structure (`musicxml`)** — `music21` parses grand-staff MusicXML across all pages into continuous measures and splits it into chunks in `chunks/`
-3. **Engrave (`lilypond`)** — Deterministic syntax engine translates MusicXML into clean, template-conforming LilyPond notation (`<title>.ly`)
+Turns a solo-piano audio recording into LilyPond via MuScriptor **large** running locally on the GPU, cleaning, and the existing midi2ly pipeline:
 
-### scanprep pipeline (adaptive, per page)
+1. **Transcribe (`transcribe`)** — MuScriptor transcribes the audio (external tool, run via `uvx`; progress streamed) to raw `transcribed.mid`. Defaults: model `large` (`MUSCRIPTOR_MODEL`), `--instruments acoustic_piano` to restrict decoding to piano, no quantization (MuScriptor's detected tempo map and time signature are preserved). Optional pass-through flags (`--bpm`, `--beats-per-bar`, `--first-downbeat`, `--quantize/--no-quantize`, `--grid`) are forwarded only when set. Then MIDI cleaning with `mido` produces `cleaned.mid`: piano track(s) selected and non-piano note tracks dropped/reported (all note tracks merged if none is identifiable as piano); same-pitch notes that overlap or are separated by a gap under `--merge-gap-ms` (default 30 ms) merged to repair 5-second chunk shredding; notes shorter than `--min-note-ms` (default 30 ms) dropped; tempo map, time signature, and key signature events preserved. `transcription.json` records the model, exact command, audio duration, detected tempo/time signature from the MIDI, raw track list with note counts, and cleaning statistics.
+2. **Structure (`structure`)** — the existing midi2ly structuring step runs MuseScore on `cleaned.mid` → `structured.musicxml` and `chunks/`
+3. **Engrave (`lilypond`)** — the existing deterministic MusicXML → LilyPond translation → `<title>.ly`
 
-1. **Measure** — EXIF orientation, skew (long-line Hough evidence), staff-line spacing (row-ink autocorrelation), background unevenness, isolated-speck noise, dark photocopy borders
-2. **Correct geometry** — deskew by the measured angle only when long-line evidence confirms it
-3. **Correct tone** — divide out the paper background (morphological max-filter estimate that sees past noteheads and fat title blocks), floored so solid ink never blows out; skipped entirely on already-flat pages
-4. **Normalize & restore** — paper-anchored gain to white, speck removal only when specks are measured, then the document-scanner restoration pass: ink-darkening contrast remap (gamma tilt), edge smoothing (melts jaggies/JPEG blocks), subtle unsharp-mask definition, white saturation that erases paper grain (the "clean scan" look), and grain-blob removal driven by an internal Sauvola threshold. All strengths are tweakable constants in `src/scanprep/enhance.py` (`CONTRAST_*`, `EDGE_SMOOTH_SIGMA`, `PAPER_WHITE_MARGIN`, `SHARPEN_*`, `DESPECKLE_AREA_SCALE`), which documents three ready-made combinations (fidelity / balanced / extreme) and how they trade off; disable per run with `--no-contrast` / `--no-whiten` / `--no-sharpen` / `--no-despeckle`
-5. **Final page** — the cleaned page keeps the restored grayscale with its anti-aliased edges: solid dark notation on pure white paper, smooth like a professionally scanned document or PDF (hard 1-bit thresholding is what makes edges look crystallized). The internal Sauvola threshold (noise-adaptive k, window scaled to staff spacing) drives QC and despeckling; pass `--binary` for strict pure black-and-white output instead
-6. **QC** — per-page metrics and every effective parameter recorded in `<name>/<target>/scanprep.json`, side-by-side `preview.png` contact sheet
+For a `.mid`/`.midi` input, transcription and cleaning are skipped (MIDI passthrough): the input is fed straight into the midi2ly structuring and engraving steps.
 
-Raw scans in `sheet/<name>/` are never moved or overwritten. Cleaned pages are written as `<stem>.png` under `sheet/<name>/<target>/`, alongside `preview.png` and `scanprep.json`. To feed `image2ly`, promote/copy the cleaned pages into `sheet/<name>/` (or point `image2ly` at a directory containing them). Re-runs are idempotent; with `--resume`, already-cleaned pages in the target work dir are skipped.
+### MIDI contract after cleaning (`cleaned.mid`)
 
-All kernel sizes derive from the measured staff spacing, so any scan resolution, exposure, or paper tone converges on the same output quality; nothing assumes one fixed scan profile. The restored page (`<stem>.png`) — dark notation, white paper, smooth anti-aliased edges — is the archival/OMR output; staff lines are content and are never removed.
+- Single piano track (`program 0` Acoustic Grand Piano, channel 0) named `Piano`; non-piano note tracks dropped and listed in `transcription.json`.
+- Same-pitch notes with overlap or gap under `--merge-gap-ms` are merged; repeated notes with a larger gap are preserved. No velocity-based filtering (MuScriptor velocity is constant and meaningless; original velocities are carried through).
+- No pedal events are added or inferred in v1: MuScriptor emits no pedal track (recorded in `transcription.json`; pedal inference from harmony/barlines is a later iteration).
+- Tempo map, time signature, and key signature events from the raw MIDI are preserved. The tempo map is written to both the conductor track and the piano track because MuseScore ignores tempo meta events in a conductor track without notes.
+
+### MuScriptor limitations and license
+
+MuScriptor code is MIT licensed; its model weights are **CC BY-NC 4.0**, gated on Hugging Face, and intended here for personal non-commercial use. Weights are downloaded and cached automatically on first use by MuScriptor (under `~/.cache/muscriptor/`); nothing is vendored into this repository. You must accept the license once per model size (for example https://huggingface.co/MuScriptor/muscriptor-large) and authenticate (`uvx hf auth login`, or `HF_TOKEN`).
+
+Known transcription limitations: no velocity information (every note has the same velocity); no pedal track; audio is processed in 5-second chunks, so sustained notes crossing chunk boundaries can be split or re-attacked and durations can be shredded (mitigated by cleaning's merge threshold); same-pitch overlapping notes are merged by MuScriptor's tokenizer; output may contain multiple instrument tracks (default `--instruments acoustic_piano` restricts decoding to piano); beat/meter detection is best-effort and falls back to a placeholder 120 BPM with no time signature when no beats are found.
 
 ## Prerequisites
 
 | Dependency | Required for | Install |
 |------------|--------------|---------|
 | [uv](https://docs.astral.sh/uv/) | Python environment & package management | `curl -LsSf https://astral.sh/uv/install.sh \| sh` or `./setup.sh` |
-| [MuseScore](https://musescore.org/) | MIDI → MusicXML structuring (`midi2ly`) | `brew install --cask musescore` / `apt install musescore3` / set `MSCORE_BIN` |
-| [homr](https://github.com/homr-omr/homr) / `uvx` | OMR recognition (`image2ly` default) | Handled automatically via `uvx homr` when `uv` is installed |
+| [MuseScore](https://musescore.org/) | MIDI → MusicXML structuring (`midi2ly`, `audio2ly`) | `brew install --cask musescore` / `apt install musescore3` / set `MSCORE_BIN` |
+| [MuScriptor](https://huggingface.co/MuScriptor) / `uvx` | Audio → MIDI transcription (`audio2ly`) | Run externally via `uvx` (nothing to install into this project); weights download on first use |
+| [NVIDIA GPU](https://www.nvidia.com/) + CUDA-capable PyTorch | Fast `large` model transcription (`audio2ly`) | Windows: `uvx --torch-backend=cu128` is used by default (`MUSCRIPTOR_TORCH_BACKEND` overrides); Linux/macOS: unset, uvx's default wheel is used; MuScriptor picks CUDA automatically when available |
+| Hugging Face license + auth | Gated MuScriptor weights (`audio2ly`) | Accept the license at https://huggingface.co/MuScriptor/muscriptor-large (and `/small`, `/medium` as needed), then run `uvx hf auth login` or set `HF_TOKEN` |
 | [LilyPond](https://lilypond.org/) (optional) | Compile generated `.ly` → PDF | `brew install lilypond` / `apt install lilypond` / Windows installer |
-| [FFmpeg](https://ffmpeg.org/) | MP3 encoding (`ly2music`) | `brew install ffmpeg` / `apt install ffmpeg` / Windows installer, or set `FFMPEG_BIN` |
+| [FFmpeg](https://ffmpeg.org/) | MP3 encoding (`ly2music`); audio extraction for YouTube URLs (`audio2ly`) | `brew install ffmpeg` / `apt install ffmpeg` / Windows installer, or set `FFMPEG_BIN` |
+| [yt-dlp](https://github.com/yt-dlp/yt-dlp) (optional) | YouTube URL input for `audio2ly` | `uv sync --extra audio` |
 
 ## Setup
 
@@ -121,7 +130,7 @@ chmod +x setup.sh
 
 ```bash
 cd tool
-uv sync --extra dev   # or --extra all
+uv sync --extra dev            # add --extra audio for YouTube URL downloads
 ```
 
 ## Usage
@@ -193,103 +202,79 @@ Options:
 - `--resume` — Skip steps whose artifacts already exist.
 - `--env-file PATH` — path to custom `.env` file.
 
-### image2ly
+### audio2ly
 
-Converts sheet music images (PNG or JPG) in a piece directory to LilyPond via OMR and deterministic translation. Supports single or multi-page scores:
+Converts solo-piano audio to LilyPond: MuScriptor transcription on the local GPU, piano-MIDI cleaning, then MuseScore structuring and deterministic LilyPond engraving (the midi2ly pipeline).
 
-Place your page images (e.g. `1.png`, `2.png` or `page1.png`, `page2.png`) inside `sheet/<name>/` and pass the piece name / directory:
-
-```bash
-# Process all page images inside sheet/Moonlight Sonata/
-uv run image2ly "Moonlight Sonata"
-```
-
-You can also pass an explicit directory or a single image file directly:
+Put the audio file (`.mp3`, `.wav`, `.flac`, `.m4a`, `.ogg`) inside `sheet/<name>/` and pass the piece name or directory:
 
 ```bash
-uv run image2ly ../sheet/Moonlight\ Sonata/
-uv run image2ly ../sheet/Moonlight\ Sonata/1.png --title "Moonlight Sonata"
+# 白桦林.mp3 sits in sheet/白桦林/
+uv run audio2ly "白桦林"
+
+# explicit audio file or directory
+uv run audio2ly ../sheet/白桦林/白桦林.mp3
+uv run audio2ly ../sheet/白桦林/
+
+# YouTube URL (needs yt-dlp: uv sync --extra audio); audio is downloaded into
+# sheet/<name>/<target>/, never into the piece root. Without --title the video
+# id is used as the piece/target name.
+uv run audio2ly "https://www.youtube.com/watch?v=..." --title "白桦林"
+
+# MIDI passthrough: skip transcription and cleaning, run structure + lilypond directly
+uv run audio2ly ../sheet/白桦林/白桦林.mid
+
+# choose one of multiple audio/MIDI targets non-interactively
+uv run audio2ly "Piece" --select 2
+
+# resume after interruption (skips existing artifacts) or run specific steps
+uv run audio2ly "白桦林" --resume
+uv run audio2ly "白桦林" --steps transcribe
+uv run audio2ly "白桦林" --steps structure,lilypond
 ```
 
-If the piece directory contains multiple page sets, the tool prompts (or use `--select`). Generated files go under `sheet/<name>/<target>/`; input images stay untouched.
-
-Resume after interruption (skips already recognized pages and generated steps):
-
-```bash
-uv run image2ly "Für Elise" --resume
-```
-
-Run specific steps:
-
-```bash
-uv run image2ly "Für Elise" --steps recognize
-uv run image2ly "Für Elise" --steps musicxml
-uv run image2ly "Für Elise" --steps lilypond
-uv run image2ly "Für Elise" --steps musicxml,lilypond
-```
+Artifacts go under `sheet/<name>/<target>/`: downloaded audio (if any), `transcribed.mid` (raw MuScriptor output), `cleaned.mid`, `transcription.json`, then the usual midi2ly artifacts (`structured.musicxml`, `chunks/`, `lilypond_chunks/`, `<title>.ly`). Authoritative inputs in `sheet/<name>/` stay untouched.
 
 Options:
 
-- `--omr-backend {homr,oemer}` — OMR engine (default: `homr` via `uvx homr`).
-- `--title`, `-t` — Song title override (default: opaque target name, e.g. page-set stem).
-- `--select` — page-set name, stem, or 1-based index when a piece has multiple page sets.
+- `--title`, `-t` — Song title override (default: opaque target name, e.g. file stem).
+- `--select` — target name, stem, or 1-based index when a piece has multiple inputs.
+- `--model` — MuScriptor model size (`small`, `medium`, `large`; default: `MUSCRIPTOR_MODEL` env or `large`).
 - `--chunk-seconds 20` — Target chunk duration in seconds (default: 20).
-- `--steps` — Comma-separated steps (`recognize,musicxml,lilypond` or `all`).
+- `--midi-ops PATH`, `--midi-measures-2x-less` — same as `midi2ly`.
+- `--bpm`, `--beats-per-bar`, `--first-downbeat`, `--quantize/--no-quantize`, `--grid` — forwarded to MuScriptor only when set (default: no quantization, MuScriptor's detected tempo map and time signature are preserved).
+- `--merge-gap-ms 30` — merge same-pitch notes overlapping or separated by a gap under this threshold during cleaning (repairs chunk shredding).
+- `--min-note-ms 30` — drop notes shorter than this after cleaning.
+- `--steps` — Comma-separated steps (`transcribe,structure,lilypond` or `all`).
 - `--resume` — Skip steps whose artifacts already exist.
+- `--env-file PATH` — path to custom `.env` file.
 
-Only top-level images are listed (target output subdirectories are never scanned); legacy files whose stem ends with `(original)` are ignored when listing pages.
+Environment (`.env` or shell), all optional:
 
-### scanprep
+- `MUSCRIPTOR_MODEL` — model size (default `large`).
+- `MUSCRIPTOR_TORCH_BACKEND` — uvx `--torch-backend` value (default `cu128` on Windows, unset elsewhere).
+- `MUSCRIPTOR_BIN` — path to a locally installed `muscriptor` binary (overrides `uvx`).
+- `MUSCRIPTOR_INSTRUMENTS` — MuScriptor `--instruments` value (default `acoustic_piano`; set empty to disable conditioning).
 
-Cleans raw, low-quality sheet-music scans (photocopies, phone photos, gray JPEGs) into uniform, OMR-ready pages, then feeds image2ly. Put the raw scans in `sheet/<name>/` and pass the piece directory name, exactly like image2ly:
+If MuScriptor stops with a Hugging Face gating/authentication error, audio2ly prints the accept-license page for the selected model and `uvx hf auth login`, then exits without writing a partial `transcribed.mid`.
 
-```bash
-# Raw scans sit in sheet/Innocent/ (Innocent 1.jpg, Innocent 2.jpg, ...)
-uv run scanprep "Innocent"
-
-# Promote the cleaned pages into sheet/Innocent/, then run OMR on them
-# (or point image2ly at a directory containing them)
-uv run image2ly "Innocent"
-```
-
-Raw scans remain untouched in `sheet/<name>/`; cleaned pages are written under `sheet/<name>/<target>/` as `<stem>.png` with the original stem, plus `preview.png` and `scanprep.json`. With `--resume` already-cleaned pages in the target work dir are skipped entirely.
-
-A single image file works too (read in place; its piece directory is the file's parent):
-
-```bash
-uv run scanprep "path/to/Innocent 1.jpg"
-```
-
-Options (defaults adapt per page; these override the automatic decisions):
-
-- `--title`, `-t` — Song title override (default: opaque target name, e.g. page-set stem).
-- `--select` — page-set name, stem, or 1-based index when a piece has multiple page sets.
-- `--no-deskew` / `--max-skew 3.0` — Skip rotation, or trust skew estimates up to N degrees.
-- `--background-method {morph,gaussian}` — Paper-background estimator (default: `morph`, robust under fat title blocks).
-- `--background-scale 4` — Background window size in staff-spacing units; raise it if the report warns about residual unevenness.
-- `--paper-target 245` — Target paper brightness after correction.
-- `--no-contrast` / `--no-whiten` / `--no-sharpen` / `--no-despeckle` — Skip restoration stages individually (strengths are constants in `src/scanprep/enhance.py`).
-- `--binary` — Strict pure black-and-white output instead of the default smooth restored grayscale.
-- `--sauvola-k 0.15` — Pin Sauvola sensitivity (default: auto — 0.15, or 0.22 on speckled pages).
-- `--sauvola-window-scale 5` — Sauvola window in staff-spacing units.
-- `--denoise {auto,on,off}` — Isolated-speck removal (default: `auto`, applied only when specks are measured).
-- `--no-preview` — Skip the side-by-side contact sheet.
-- `--resume` — Skip pages already cleaned in the target work dir.
+MuScriptor's tempo/meter detection also needs beat_this's `final0` checkpoint on first use (cached by torch.hub at `~/.cache/torch/hub/checkpoints/beat_this-final0.ckpt`, about 81 MB). audio2ly prefetches that same official file with a known SHA-256 check. If the checkpoint host's TLS certificate fails verification (for example an expired certificate), it retries that download without certificate verification and still verifies the pinned hash before MuScriptor uses it.
 
 ## Output Artifacts
 
 ```
 sheet/<name>/
-├── <name> (<source>).*         # authoritative input files (never modified by tools)
+├── <name> (<source>).*          # authoritative input files (never modified by tools)
 └── <name> (<source>)/
-    ├── <name> (<source>).ly    # Generated LilyPond score
+    ├── <downloaded audio>.mp3   # audio2ly URL downloads only
+    ├── transcribed.mid          # raw MuScriptor output (audio2ly)
+    ├── cleaned.mid              # cleaned piano MIDI fed to midi2ly (audio2ly)
+    ├── transcription.json       # model/command/timing/track/cleaning report (audio2ly)
+    ├── <name> (<source>).ly     # Generated LilyPond score
     ├── <name> (<source>).expressive.mid / .wav / .mp3
-    ├── structured.musicxml / recognized*.musicxml
-    ├── chunks/                 # Segmented MusicXML chunks
-    ├── lilypond_chunks/        # Engraved LilyPond chunks
-    ├── <stem>.png              # Restored page masters (scanprep)
-    ├── preview.png             # Original | clean contact sheet (scanprep)
-    └── scanprep.json           # Per-page metrics + parameters (scanprep)
+    ├── structured.musicxml      # MuseScore structuring output (midi2ly / audio2ly)
+    ├── chunks/                  # Segmented MusicXML chunks
+    └── lilypond_chunks/         # Engraved LilyPond chunks
 ```
 
 ## Layout
@@ -297,10 +282,9 @@ sheet/<name>/
 ```
 src/
 ├── ly2music/       # LilyPond + MIDI -> expressive piano MP3
-├── music2ly/       # shared MusicXML / MusicXML->LilyPond core + target selection
+├── music2ly/       # shared MusicXML / MusicXML->LilyPond core, config + target selection
 ├── midi2ly/        # MIDI -> MusicXML -> LilyPond
-├── image2ly/       # sheet image -> MusicXML (OMR) -> LilyPond
-└── scanprep/       # raw scan -> clean, OMR-ready pages
+└── audio2ly/       # audio -> MuScriptor -> cleaned MIDI -> midi2ly -> LilyPond
 salamander/         # Salamander grand piano samples (ly2music)
 tests/              # all tool tests
 ```
@@ -311,4 +295,3 @@ tests/              # all tool tests
 cd tool
 uv run pytest
 ```
-

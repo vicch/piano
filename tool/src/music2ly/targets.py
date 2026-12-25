@@ -1,12 +1,10 @@
 from __future__ import annotations
 
-import re
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Iterable
 
-from music2ly.models import natural_sort_key, slugify_title
+from music2ly.models import slugify_title
 
 
 @dataclass
@@ -73,64 +71,6 @@ def target_key_for(text: str, fallback: str) -> str:
     except ValueError:
         key = slugify_title(fallback)
     return key or slugify_title(fallback)
-
-
-def _unique_key(base: str, used: set[str]) -> str:
-    key = base
-    suffix = 2
-    while key.casefold() in used:
-        key = f"{base} {suffix}"
-        suffix += 1
-    used.add(key.casefold())
-    return key
-
-
-_PAGE_SEP_RE = re.compile(r"^(.*?)[\s_-]+(\d+)$")
-_PAGE_PREFIX_RE = re.compile(
-    r"^(.*?(?:pages?|pg|images?|img|scans?|sheets?))[\s_-]*(\d+)$", re.IGNORECASE
-)
-
-
-def _page_set_base(stem: str) -> str:
-    if stem.isdigit():
-        return ""
-    match = _PAGE_SEP_RE.match(stem) or _PAGE_PREFIX_RE.match(stem)
-    if match:
-        base = match.group(1).strip()
-        return base
-    return stem
-
-
-def group_image_pages(images: Iterable[Path], piece_dir: Path) -> list[TargetCandidate]:
-    """Group top-level page images into score/page-set candidates."""
-    groups: dict[str, list[Path]] = {}
-    for image in sorted(images, key=natural_sort_key):
-        base = _page_set_base(image.stem)
-        groups.setdefault(base, []).append(image)
-
-    used: set[str] = set()
-    candidates: list[TargetCandidate] = []
-    for base in sorted(groups, key=natural_sort_key):
-        pages = sorted(groups[base], key=natural_sort_key)
-        display = base or piece_dir.name
-        key = _unique_key(target_key_for(display, piece_dir.name), used)
-        count = len(pages)
-        detail = f"{count} page{'s' if count != 1 else ''}"
-        aliases = tuple(
-            name
-            for page in pages
-            for name in (page.name, page.stem)
-        ) + (base,)
-        candidates.append(
-            TargetCandidate(
-                key=key,
-                label=display,
-                detail=detail,
-                files=pages,
-                aliases=tuple(a for a in aliases if a),
-            )
-        )
-    return candidates
 
 
 def is_interactive() -> bool:

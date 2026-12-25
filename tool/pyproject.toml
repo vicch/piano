@@ -1,7 +1,7 @@
 [project]
 name = "tool"
 version = "0.1.0"
-description = "Music tooling: ly2music (LilyPond/MIDI to expressive piano MP3), midi2ly (MIDI), image2ly (sheet image), and scanprep (scan clean-up) over a shared core"
+description = "Music tooling: ly2music (LilyPond/MIDI to expressive piano MP3), midi2ly (MIDI), and audio2ly (audio transcription) over a shared core"
 readme = "README.md"
 requires-python = ">=3.10,<3.13"
 # Shared core: MusicXML handling + deterministic MusicXML->LilyPond translation
@@ -19,38 +19,19 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# image2ly: sheet image -> MusicXML (OMR). homr is run as an external CLI
-# (uvx homr, AGPL) and is intentionally not a Python dependency here.
-# oemer's PyPI wheel is Linux-built and hardcodes onnxruntime-gpu (no macOS
-# wheel, and no sdist published), so it is uninstallable on macOS from PyPI.
-# Install from git instead: its setup.py picks the CPU onnxruntime on darwin.
-image = [
-    "oemer @ git+https://github.com/BreezeWhite/oemer@v0.1.8",
-]
-# scanprep: raw scan -> cleaned sheet image (deskew, illumination, levels,
-# denoise, Sauvola binarize) so image2ly's OMR works on low-quality scans.
-scan = [
-    "opencv-python>=4.8",
-    "numpy>=1.24",
-    "pillow>=10.0",
-]
-all = [
-    "tool[image,scan]",
+# audio2ly: optional YouTube URL download. MuScriptor itself stays external
+# (run via uvx) and is never a Python dependency here.
+audio = [
+    "yt-dlp>=2024.1.1",
 ]
 dev = [
     "pytest>=8.0.0",
-    # scanprep's own stack is needed to run its tests; keep versions in sync
-    # with the `scan` extra above.
-    "opencv-python>=4.8",
-    "numpy>=1.24",
-    "pillow>=10.0",
 ]
 
 [project.scripts]
 ly2music = "ly2music.cli:main"
 midi2ly = "midi2ly.cli:main"
-image2ly = "image2ly.cli:main"
-scanprep = "scanprep.cli:main"
+audio2ly = "audio2ly.cli:main"
 
 [build-system]
 requires = ["setuptools>=61"]

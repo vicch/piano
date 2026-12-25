@@ -15,8 +15,8 @@ if ! command -v uv >/dev/null 2>&1; then
 fi
 
 # Shared core + dev. midi2ly needs no extra Python deps (it drives the
-# external MuseScore CLI). For image2ly use: uv sync --extra image
-# For scanprep use: uv sync --extra scan
+# external MuseScore CLI). audio2ly runs MuScriptor externally via uvx; for
+# YouTube URL downloads use: uv sync --extra audio
 uv sync --extra dev
 
 if [[ ! -f .env ]]; then

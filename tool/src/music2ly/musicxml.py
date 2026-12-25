@@ -108,7 +108,7 @@ def _attributes_for_staff(attributes: ET.Element, staff: str) -> ET.Element:
 def split_grand_staff_xml(xml_text: str) -> str | None:
     """Split a single multi-staff <part> into one <part> per staff.
 
-    OMR engines (e.g. homr) emit a piano grand staff as a single <part> whose
+    Some MusicXML sources emit a piano grand staff as a single <part> whose
     hands share <voice>1</voice> and are told apart only by <staff>1/2</staff>,
     interleaved with per-note <backup>. music21 merges equal-numbered voices and
     discards the <staff> tag, collapsing both hands into one overlapping stream.
@@ -189,9 +189,9 @@ def split_grand_staff_xml(xml_text: str) -> str | None:
 def load_grand_staff(musicxml_path: Path) -> tuple[stream.Part, stream.Part, int]:
     """Parse a MusicXML file into (treble, bass, measure_count).
 
-    Source-agnostic: works for MuseScore output (midi2ly) and OMR output
-    (image2ly). A piano grand staff that music21 already splits into two Parts is
-    used as-is; a single multi-staff part (common from OMR) is first fanned out
+    Source-agnostic: works for MuseScore output (midi2ly) and other MusicXML
+    sources. A piano grand staff that music21 already splits into two Parts is
+    used as-is; a single multi-staff part is first fanned out
     by staff via ``split_grand_staff_xml``. Falls back to duplicating the sole
     part only when there is genuinely one single-staff part.
     """
@@ -280,8 +280,8 @@ def chunk_musicxml(
 
     ``make_notation`` controls music21's re-notation on export. Keep it True for
     MIDI-derived parts (midi2ly) that need rest/tie/beam derivation. Set it
-    False for OMR output (image2ly): those measures are already segmented, and
-    re-deriving ties trips music21 on irregular OMR measures.
+    False for already-segmented MusicXML sources: those measures are already
+    segmented, and re-deriving ties can trip music21 on irregular measures.
     """
     chunks_dir.mkdir(parents=True, exist_ok=True)
 
@@ -307,7 +307,7 @@ def chunk_musicxml(
 
         # deepcopy the slices: measures() returns elements that retain site
         # references to the source part, which music21's export deepcopy can
-        # trip over (KeyError in sortTuple) for some OMR-produced scores.
+        # trip over (KeyError in sortTuple) for some parsed scores.
         treble_slice = copy.deepcopy(treble.measures(measure_start, measure_end))
         bass_slice = copy.deepcopy(bass.measures(measure_start, measure_end))
 
