@@ -58,6 +58,69 @@ def outputs_records(paths: list[Path], *, role_map: dict[Path, str] | None = Non
     return records
 
 
+def replace_file(temp_path: Path, destination: Path) -> None:
+    """Atomically replace ``destination`` with ``temp_path``; name the target on failure."""
+    source = Path(temp_path)
+    target = Path(destination)
+    try:
+        os.replace(source, target)
+    except OSError as exc:
+        raise OSError(
+            f"Could not replace output file {target}: {exc}"
+        ) from exc
+
+
+def replace_directory(temp_dir: Path, destination: Path) -> None:
+    """Swap a staged temp directory into ``destination``, keeping the old one until success."""
+    source = Path(temp_dir)
+    target = Path(destination)
+    backup: Path | None = None
+    if target.exists():
+        backup = target.parent / (
+            f".{target.name}.old.{os.getpid()}.{uuid.uuid4().hex[:12]}"
+        )
+        try:
+            os.rename(target, backup)
+        except OSError as exc:
+            raise OSError(
+                f"Could not replace output directory {target}: "
+                f"could not move the existing directory aside: {exc}"
+            ) from exc
+    try:
+        os.rename(source, target)
+    except OSError as exc:
+        if backup is not None and not target.exists():
+            try:
+                os.rename(backup, target)
+            except OSError:
+                pass
+        raise OSError(
+            f"Could not replace output directory {target}: {exc}"
+        ) from exc
+    if backup is not None:
+        try:
+            if backup.is_dir():
+                shutil.rmtree(backup)
+            else:
+                backup.unlink()
+        except OSError as exc:
+            raise OSError(
+                f"Could not remove previous output directory {backup} "
+                f"after replacing {target}: {exc}"
+            ) from exc
+
+
+def remove_file_strict(path: Path) -> None:
+    """Remove a file if present, surfacing deletion errors with the file name."""
+    target = Path(path)
+    if not target.exists():
+        return
+    try:
+        target.unlink()
+    except OSError as exc:
+        raise OSError(f"Could not remove output file {target}: {exc}") from exc
+
+
 def atomic_write_bytes(path: Path, data: bytes) -> None:
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -70,7 +133,7 @@ def atomic_write_bytes(path: Path, data: bytes) -> None:
             handle.write(data)
             handle.flush()
             os.fsync(handle.fileno())
-        os.replace(tmp_path, target)
+        replace_file(tmp_path, target)
     except BaseException:
         try:
             tmp_path.unlink(missing_ok=True)

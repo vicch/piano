@@ -12,8 +12,10 @@ import importlib.util
 import shutil
 import subprocess
 import sys
+import uuid
 from pathlib import Path
 
+from pianocore.fs import remove_file_strict, remove_path, replace_file
 from pianocore.tools import format_command
 
 from audio2midi.models import AUDIO_EXTENSIONS, find_downloaded_audio
@@ -32,16 +34,37 @@ def resolve_ytdlp_command() -> list[str]:
     )
 
 
-def build_download_command(url: str, work_dir: Path, basename: str) -> list[str]:
+def build_download_command(
+    url: str,
+    work_dir: Path,
+    basename: str,
+    *,
+    output_template: str | Path | None = None,
+) -> list[str]:
+    template = (
+        Path(output_template)
+        if output_template is not None
+        else work_dir / f"{basename}.%(ext)s"
+    )
     return [
         *resolve_ytdlp_command(),
         "-f",
         "bestaudio/best",
         "--no-playlist",
         "-o",
-        str(work_dir / f"{basename}.%(ext)s"),
+        str(template),
         url,
     ]
+
+
+def _temp_files(work_dir: Path, temp_basename: str) -> list[Path]:
+    if not work_dir.exists():
+        return []
+    return sorted(
+        p
+        for p in work_dir.iterdir()
+        if p.is_file() and p.name.startswith(f"{temp_basename}.")
+    )
 
 
 def download_audio(
@@ -51,9 +74,19 @@ def download_audio(
     *,
     timeout: float = 600.0,
 ) -> Path:
-    """Download the best audio for ``url`` into ``work_dir`` and return the file."""
-    command = build_download_command(url, work_dir, basename)
+    """Download the best audio for ``url`` into ``work_dir`` and return the file.
+
+    yt-dlp writes to a hidden temp basename in the same directory; the finished
+    file is renamed over the target name only on success, so a failed download
+    keeps the previous download intact.
+    """
     work_dir.mkdir(parents=True, exist_ok=True)
+    token = uuid.uuid4().hex[:12]
+    temp_basename = f".{basename}.{token}"
+    temp_template = work_dir / f"{temp_basename}.%(ext)s"
+    command = build_download_command(
+        url, work_dir, basename, output_template=temp_template
+    )
     try:
         proc = subprocess.run(
             command,
@@ -65,34 +98,49 @@ def download_audio(
             stdin=subprocess.DEVNULL,
         )
     except FileNotFoundError as exc:
+        for leftover in _temp_files(work_dir, temp_basename):
+            remove_path(leftover)
         raise RuntimeError(
             f"Could not start yt-dlp ({command[0]} not found). "
             "Install with: uv sync --extra audio (from tool/)."
         ) from exc
     except subprocess.TimeoutExpired as exc:
+        for leftover in _temp_files(work_dir, temp_basename):
+            remove_path(leftover)
         raise RuntimeError(
             f"yt-dlp timed out after {timeout:.0f}s.\nCommand: {format_command(command)}"
         ) from exc
     if proc.returncode != 0:
+        for leftover in _temp_files(work_dir, temp_basename):
+            remove_path(leftover)
         raise RuntimeError(
             f"yt-dlp failed (exit {proc.returncode}).\n"
             f"Command: {format_command(command)}\n"
             f"Output:\n{(proc.stderr or proc.stdout)[-2000:]}"
         )
-    downloaded = find_downloaded_audio(work_dir, basename)
-    if downloaded is None:
-        candidates = sorted(
-            (
-                f
-                for f in work_dir.iterdir()
-                if f.is_file() and f.suffix.lower() in AUDIO_EXTENSIONS
-            ),
-            key=lambda p: p.stat().st_mtime,
-        )
-        downloaded = candidates[-1] if candidates else None
-    if downloaded is None:
+    candidates = [
+        p
+        for p in _temp_files(work_dir, temp_basename)
+        if p.suffix.lower() in AUDIO_EXTENSIONS and p.stat().st_size > 0
+    ]
+    if not candidates:
+        for leftover in _temp_files(work_dir, temp_basename):
+            remove_path(leftover)
         raise RuntimeError(
             f"yt-dlp reported success but no audio file appeared in {work_dir}.\n"
             f"Command: {format_command(command)}"
         )
-    return downloaded
+    temp_file = max(candidates, key=lambda p: p.stat().st_mtime)
+    final_path = work_dir / f"{basename}{temp_file.suffix}"
+    replace_file(temp_file, final_path)
+    for leftover in _temp_files(work_dir, temp_basename):
+        remove_path(leftover)
+    for other in work_dir.iterdir():
+        if (
+            other.is_file()
+            and other != final_path
+            and other.stem == basename
+            and other.suffix.lower() in AUDIO_EXTENSIONS
+        ):
+            remove_file_strict(other)
+    return final_path

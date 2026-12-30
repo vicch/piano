@@ -174,6 +174,48 @@ def test_mixed_audio_and_midi_directory_is_unambiguous_per_stage(tmp_path, monke
     assert ly_paths.ly_path == (piece / "song.ly").resolve()
 
 
+def test_explicit_file_in_target_dir_reuses_target_dir_for_all_stages(tmp_path, monkeypatch):
+    from audio2midi.models import AudioPaths
+    from ly2audio.paths import resolve_target as resolve_ly
+
+    monkeypatch.chdir(tmp_path)
+    piece = tmp_path / "sheet" / "白桦林"
+    target = piece / "白桦林 (YouTube -x)"
+    target.mkdir(parents=True)
+    (target / "audio2midi.report.json").write_text("{}", encoding="utf-8")
+    audio = target / "downloaded.webm"
+    audio.write_bytes(b"audio")
+    midi = target / "transcribed.mid"
+    midi.write_bytes(b"midi")
+    ly = target / "transcribed.ly"
+    ly.write_text("", encoding="utf-8")
+
+    audio_paths, audio_title = AudioPaths.from_target(audio)
+    assert audio_title == "白桦林 (YouTube -x)"
+    assert audio_paths.work_dir == target.resolve()
+    assert audio_paths.piece_dir == piece.resolve()
+    assert audio_paths.source_audio == audio.resolve()
+
+    midi_paths, midi_title = MidiPaths.from_target(midi)
+    assert midi_title == "白桦林 (YouTube -x)"
+    assert midi_paths.work_dir == target.resolve()
+    assert midi_paths.piece_dir == piece.resolve()
+    assert midi_paths.source_midi == midi.resolve()
+    assert not (target / "transcribed").exists()
+
+    custom_paths, custom_title = MidiPaths.from_target(midi, title="Custom")
+    assert custom_title == "Custom"
+    assert custom_paths.work_dir == target.resolve()
+    assert custom_paths.output_path == target.resolve() / "Custom.ly"
+
+    ly_paths = resolve_ly(midi)
+    assert ly_paths.work_dir == target.resolve()
+    assert ly_paths.piece_dir == piece.resolve()
+    assert ly_paths.title == "白桦林 (YouTube -x)"
+    assert ly_paths.midi_path == midi.resolve()
+    assert ly_paths.ly_path == ly.resolve()
+
+
 def test_select_prompts_interactively_when_multiple_targets(tmp_path, monkeypatch, capsys):
     d = tmp_path / "sheet" / "sample"
     d.mkdir(parents=True)

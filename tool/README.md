@@ -29,7 +29,7 @@ audio file / YouTube URL
 
 The stage boundary (inspect/promote, edit LilyPond) is the checkpoint. Each stage is atomic: it runs from start to finish every time and is rerun with new tuning parameters instead of resuming.
 
-Each CLI runs from start to finish every time. There is **no** `--steps` and no `--resume`: re-running a stage overwrites its own outputs in the target directory.
+Each CLI runs from start to finish every time. There is **no** `--steps` and no `--resume`: re-running a stage rebuilds its outputs from scratch and replaces the previous good outputs only after the new run succeeds.
 
 Install dependencies for the stages you need; heavy dependencies are isolated in extras and imported lazily:
 
@@ -71,18 +71,20 @@ Promote a generated file to `sheet/<name>/` manually when it becomes the decided
 
 ### Atomic writes and overwrite semantics
 
-Each stage deletes/replaces its own primary outputs at the start of a run and writes outputs atomically (temp file in the same directory, then rename). A failed run leaves no partial primary output and does not leave a stale output masquerading as fresh; it writes a failed stage report (`"status": "failed"`, `"error"`) instead. A stage refuses to run if one of its output paths would overwrite its own input file. Inputs are never modified.
+Each stage builds every new output as a temp file in the same directory (and, for `chunks/` and `lilypond_chunks/`, as a temp sibling directory) and swaps it over the previous output only after the whole stage succeeds. Primary outputs are never deleted at the start of a run: a failed, timed-out or interrupted rerun leaves the previous good `transcribed.mid`, `.ly`, MusicXML, chunk directories, MP3/intermediates and the last successful `<stage>.report.json` byte-identical. URL downloads likewise write to a temp name and replace the previous download only on success.
+
+A failed run writes `<stage>.failed.report.json` (`"status": "failed"`, `"error"`, parameters attempted, and hashes of any artifacts actually left on disk), so the last successful report and provenance survive. The next successful run removes the stale `<stage>.failed.report.json`. If a final replace or cleanup fails (for example a file locked by another app on Windows), the error names the affected output path instead of being swallowed. A stage refuses to run if one of its output paths would overwrite its own input file. Inputs are never modified.
 
 ### Stage reports
 
-Every run writes `<stage>.report.json` in the target work directory (`audio2midi.report.json`, `midi2ly.report.json`, `ly2audio.report.json`). Reports contain:
+Every run writes a report in the target work directory: `<stage>.report.json` on success (`audio2midi.report.json`, `midi2ly.report.json`, `ly2audio.report.json`) and `<stage>.failed.report.json` on failure (for example `midi2ly.failed.report.json`). Reports contain:
 
 - the stage name, status (`ok` / `failed`), UTC timestamp and runtime in seconds;
 - input path(s) with SHA-256 and size (URL inputs also record the URL and the downloaded file);
-- output path(s) with SHA-256 and size (directories are expanded to their files);
-- every effective parameter value used, including defaults and env/config values that took effect;
+- output path(s) with SHA-256 and size (directories are expanded to their files; failed reports list what is actually on disk);
+- every effective parameter value used, including defaults and env/config values that took effect, plus the effective `--select` value and `title_source` (`flag` or `derived`);
 - `available_parameters`: each tuning parameter with its name, default and one-line description mirroring `--help`;
-- external tool versions where obtainable (MuScriptor model size and options, MuseScore version, FFmpeg version, GPU via `nvidia-smi`);
+- external tool versions where obtainable (MuScriptor model size/options, version if obtainable, and exact MuScriptor argv; MuseScore version; FFmpeg version; the `gpu_device_present` field reports nvidia-smi device presence, not proof that CUDA was used);
 - stage statistics (audio duration, detected tempo/time signature and read-back MIDI track note counts for audio2midi; cleaning statistics, measure/chunk counts for midi2ly; note events, duration and warnings for ly2audio).
 
 ### Multiple targets in one piece
@@ -116,10 +118,10 @@ Passing the exact file path (for example `sheet/sample/v1.mid` or `sheet/sample/
 
 All three stages share:
 
-- `target` — bare piece name (looked up under `sheet/`), piece directory, or explicit input file path (a YouTube URL for `audio2midi`).
+- `target` — bare piece name (looked up under `sheet/`), piece directory, or explicit input file path (a YouTube URL for `audio2midi`). If an explicit input file's parent directory is already a stage target work directory (it contains any `<stage>.report.json`), that directory is reused as the work directory and its name is used as the default title instead of the file stem (so `midi2ly ".../<target>/transcribed.mid"` writes into `.../<target>/` without `--title`). Piece-name and piece-directory resolution are unchanged.
 - `--title`, `-t` — title override (default: opaque target name, e.g. input file stem).
 - `--select` — target name, stem, or 1-based index when multiple inputs are present.
-- `--env-file PATH` — path to a `.env` file. Default: `.env` discovered from the working directory. A missing `--env-file` and unknown keys in the env file are errors, never silently ignored.
+- `--env-file PATH` — path to a `.env` file. Default: `.env` discovered from the working directory. A missing explicitly specified `--env-file` is a hard error. Unknown keys in an env file warn on stderr and are ignored (so unrelated entries like `HF_TOKEN` do not break tooling); `HF_TOKEN` and `HUGGING_FACE_HUB_TOKEN` are allowlisted silently. Precedence: explicit CLI/programmatic arguments > already-set process environment > `.env` file values.
 
 `--help` groups tuning parameters with their defaults.
 
@@ -129,8 +131,8 @@ All three stages share:
 
 Turns a solo-piano audio recording into raw `transcribed.mid` via MuScriptor **large** running locally on the GPU, plus `audio2midi.report.json`.
 
-1. **Download (URL input only)** — `yt-dlp` (optional `audio` extra) downloads the best audio into the target work directory, never the piece root, keeping the original format (`.opus`/`.m4a`/`.webm`/...); it is not re-encoded to MP3. Without `yt-dlp` the error names the exact `uv sync --extra audio` command.
-2. **Transcribe** — MuScriptor via `uvx` (external; progress streamed to stderr). Defaults: model `large` (`MUSCRIPTOR_MODEL`), `--instruments acoustic_piano`, no quantization (MuScriptor's detected tempo map and time signature are preserved). Pass-through flags (`--bpm`, `--beats-per-bar`, `--first-downbeat`, `--quantize/--no-quantize`, `--grid`) are forwarded only when set. The raw MIDI is written to a temp file and renamed to `transcribed.mid` on success. A timeout kills the whole process tree (on Windows `taskkill /T`, on POSIX the process group), so a timed-out `uvx` cannot leave a CUDA child process behind.
+1. **Download (URL input only)** — `yt-dlp` (optional `audio` extra) downloads the best audio into the target work directory, never the piece root, keeping the original format (`.opus`/`.m4a`/`.webm`/...); it is not re-encoded to MP3. The download goes to a hidden temp name and replaces the previous download only on success. Without `yt-dlp` the error names the exact `uv sync --extra audio` command.
+2. **Transcribe** — MuScriptor via `uvx` (external; progress streamed to stderr). Defaults: model `large` (`MUSCRIPTOR_MODEL`), `--instruments acoustic_piano`, no quantization (MuScriptor's detected tempo map and time signature are preserved). Pass-through flags (`--bpm`, `--beats-per-bar`, `--first-downbeat`, `--quantize/--no-quantize`, `--grid`) are forwarded only when set. The raw MIDI is written to a temp file and renamed to `transcribed.mid` only on success. A timeout kills the whole process tree (on Windows `taskkill /T`, on POSIX the process group), so a timed-out `uvx` cannot leave a CUDA child process behind. The report records the exact MuScriptor argv and version when obtainable.
 
 No MIDI passthrough: use `midi2ly` for MIDI input.
 
@@ -138,7 +140,7 @@ No MIDI passthrough: use `midi2ly` for MIDI input.
 
 Turns a MIDI piano file into LilyPond, optionally cleaning it first.
 
-1. **Cleaning (optional)** — controlled by `--clean/--no-clean` with default **auto**: cleaning runs when `audio2midi.report.json` sits next to the input MIDI file, and is skipped otherwise. `--clean` or `--no-clean` overrides auto-detection; the report records whether cleaning ran and why. `cleaned.mid` is produced only when cleaning ran.
+1. **Cleaning (optional)** — controlled by `--clean/--no-clean` with default **auto**: cleaning runs only when a sibling `audio2midi.report.json` parses, has `status` `ok`/`success`, and its recorded `transcribed.mid` output SHA-256 matches the actual input MIDI's SHA-256 (`auto: audio2midi report matches input hash`). Otherwise it stays off with a reason: `auto: sibling report found but input hash differs (manually edited or different file)`, `auto: sibling report is a failed run`, or `auto: no audio2midi report next to input`. `--clean` or `--no-clean` overrides every auto case; the report records whether cleaning ran and why. `cleaned.mid` is produced only when cleaning ran.
    - Select piano track(s) (piano program 0-7 or "piano" in the track name); drop and report non-piano tracks. If none is identifiable as piano, keep all note tracks merged and say so in the report.
    - Notes still open at end of track are closed at the track end and counted as `unclosed_notes_closed` (not silently dropped).
    - Same-pitch notes that overlap or are separated by a gap under `--merge-gap-ms` (default 30 ms) are merged, repairing 5-second chunk shredding; repeated notes above the threshold are preserved. Count merges in the report.
@@ -218,7 +220,7 @@ Options:
 
 Artifacts go under `sheet/<name>/<target>/`: downloaded audio (if any, original format), `transcribed.mid` (raw MuScriptor output), `audio2midi.report.json`. Authoritative inputs in `sheet/<name>/` stay untouched.
 
-If MuScriptor stops with a Hugging Face gating/authentication error, audio2midi prints the accept-license page for the selected model and `uvx hf auth login`, exits cleanly, and leaves no `transcribed.mid`.
+If MuScriptor stops with a Hugging Face gating/authentication error, audio2midi prints the accept-license page for the selected model and `uvx hf auth login`, exits cleanly, and leaves the previous `transcribed.mid` and last successful report untouched (writing `audio2midi.failed.report.json` instead).
 
 MuScriptor's tempo/meter detection also needs beat_this's `final0` checkpoint on first use (cached by torch.hub at `~/.cache/torch/hub/checkpoints/beat_this-final0.ckpt`, about 81 MB). audio2midi prefetches that same official file with a known SHA-256 check. If the checkpoint host's TLS certificate fails verification (for example an expired certificate), it retries that download without certificate verification and still verifies the pinned hash before MuScriptor uses it. Set `MUSCRIPTOR_SKIP_BEAT_CHECKPOINT=1` to opt out of the prefetch. This workaround was verified against MuScriptor 0.4.0 and should be removed once the checkpoint host's certificate is renewed.
 
@@ -232,8 +234,11 @@ uv run midi2ly "My Song"
 uv run midi2ly ../sheet/My\ Song/
 uv run midi2ly ../sheet/My\ Song/My\ Song.mid
 
-# Cleaning is auto-enabled on a MuScriptor transcript (audio2midi.report.json is
-# a sibling of transcribed.mid) and stays disabled on a manually sourced MIDI:
+# Cleaning is auto-enabled on a MuScriptor transcript when audio2midi.report.json
+# is a sibling AND its recorded transcribed.mid hash matches the input, and stays
+# disabled on a manually sourced or manually edited MIDI. Because the input file
+# is inside the audio2midi target work directory, midi2ly reuses that directory
+# and derives the default title from it (no nested transcribed/ directory):
 uv run midi2ly ../sheet/白桦林/白桦林\ \(YouTube\ -Yrgmqms4pk\)/transcribed.mid
 
 # Force cleaning on/off explicitly, or adjust the cleaning thresholds:
@@ -246,7 +251,7 @@ Options:
 
 - `--title`, `-t` — song title override (default: opaque target name, e.g. MIDI file stem).
 - `--select` — target name, stem, or 1-based index when a piece has multiple MIDI inputs.
-- `--clean/--no-clean` — run MIDI cleaning before structuring (default: **auto** - on when `audio2midi.report.json` sits beside the input MIDI, off otherwise).
+- `--clean/--no-clean` — run MIDI cleaning before structuring (default: **auto** - on only when a sibling `audio2midi.report.json` is successful and its recorded `transcribed.mid` hash matches the input MIDI; off otherwise).
 - `--merge-gap-ms 30` — merge same-pitch notes overlapping or separated by a gap under this threshold (default: 30 ms).
 - `--min-note-ms 30` — drop notes shorter than this after cleaning (default: 30 ms).
 - `--chunk-seconds 20` — target chunk duration in seconds (default: 20).
@@ -306,7 +311,7 @@ uv run midi2ly "../sheet/白桦林/<target>/transcribed.mid"   # cleaning auto-e
 uv run ly2audio "../sheet/白桦林/<target>/<title>.mid"      # only after compiling <title>.ly to MIDI
 ```
 
-The `midi2ly` run uses the raw `transcribed.mid` and its sibling `audio2midi.report.json`; changing a `midi2ly` option (for example `--merge-gap-ms`) only needs `midi2ly` re-run, and `midi2ly.report.json` then reflects the new effective parameter.
+The `midi2ly` run uses the raw `transcribed.mid` and its sibling `audio2midi.report.json`; changing a `midi2ly` option (for example `--merge-gap-ms`) only needs `midi2ly` re-run, and `midi2ly.report.json` then reflects the new effective parameter. A failed rerun leaves all previous artifacts and reports byte-identical and writes `*.failed.report.json`; the next success removes it.
 
 ## Layout
 

@@ -8,6 +8,33 @@ from pianocore.console import ascii_safe, err
 from pianocore.models import slugify_title
 
 
+STAGE_REPORT_FILENAMES = (
+    "audio2midi.report.json",
+    "midi2ly.report.json",
+    "ly2audio.report.json",
+)
+
+
+def is_stage_target_dir(directory: Path) -> bool:
+    """True when a directory already holds a stage report (a target work dir)."""
+    root = Path(directory)
+    return any((root / name).is_file() for name in STAGE_REPORT_FILENAMES)
+
+
+def explicit_target_layout(explicit_file: Path) -> tuple[Path, Path, str] | None:
+    """Return ``(piece_dir, work_dir, target_key)`` for an explicit file inside a target dir.
+
+    When the file's parent already looks like a stage target work directory (it
+    contains any ``<stage>.report.json``), that parent is reused as the work
+    directory and its name is the target key (and default title). Otherwise
+    ``None`` is returned.
+    """
+    parent = Path(explicit_file).resolve().parent
+    if not is_stage_target_dir(parent):
+        return None
+    return parent.parent, parent, parent.name
+
+
 @dataclass
 class TargetCandidate:
     """One selectable input target inside a piece directory."""

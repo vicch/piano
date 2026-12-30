@@ -7,6 +7,7 @@ from pathlib import Path
 from ly2audio.models import find_files
 from pianocore.targets import (
     TargetCandidate,
+    explicit_target_layout,
     resolve_target_path,
     select_candidate,
     target_key_for,
@@ -54,6 +55,10 @@ class PiecePaths:
         return self.work_dir / "ly2audio.report.json"
 
     @property
+    def failed_report_path(self) -> Path:
+        return self.work_dir / "ly2audio.failed.report.json"
+
+    @property
     def artifacts(self) -> dict[str, Path]:
         return {
             "perform": self.expressive_midi,
@@ -92,21 +97,23 @@ def resolve_target(
 ) -> PiecePaths:
     """Resolve a piece directory, MIDI/LilyPond file, or bare name into paths."""
     piece_dir, explicit_file = resolve_target_path(target)
-    ly_files = find_files(piece_dir, LY_EXTENSIONS)
 
     if explicit_file is not None:
+        input_dir = explicit_file.parent.resolve()
+        ly_files = find_files(input_dir, LY_EXTENSIONS)
+        layout = explicit_target_layout(explicit_file)
         suffix = explicit_file.suffix.lower()
         if suffix in MIDI_EXTENSIONS:
             midi_path = explicit_file
             matched_ly = _matching_ly(midi_path, ly_files) if ly_files else None
         elif suffix in LY_EXTENSIONS:
             midis = [
-                m for m in find_files(piece_dir, MIDI_EXTENSIONS)
+                m for m in find_files(input_dir, MIDI_EXTENSIONS)
                 if m.stem == explicit_file.stem
             ]
             if not midis:
                 raise ValueError(
-                    f"No MIDI file found next to {explicit_file.name} in {piece_dir}"
+                    f"No MIDI file found next to {explicit_file.name} in {input_dir}"
                 )
             midi_path = midis[0]
             matched_ly = explicit_file
@@ -115,8 +122,14 @@ def resolve_target(
                 f"Unsupported target file: {explicit_file.name} "
                 f"(expected a MIDI or LilyPond file)"
             )
-        target_key = target_key_for(midi_path.stem, midi_path.stem)
+        if layout is not None:
+            piece_dir, layout_work_dir, target_key = layout
+        else:
+            layout_work_dir = None
+            target_key = target_key_for(midi_path.stem, midi_path.stem)
     else:
+        layout_work_dir = None
+        ly_files = find_files(piece_dir, LY_EXTENSIONS)
         midis = find_files(piece_dir, MIDI_EXTENSIONS)
         if not midis:
             raise ValueError(
@@ -138,7 +151,11 @@ def resolve_target(
     basename = _safe_name(song_title)
     if not basename:
         raise ValueError("Title must contain at least one usable character")
-    work_dir = (piece_dir / target_key).resolve()
+    work_dir = (
+        layout_work_dir.resolve()
+        if layout_work_dir is not None
+        else (piece_dir / target_key).resolve()
+    )
     return PiecePaths(
         piece_dir=piece_dir,
         work_dir=work_dir,

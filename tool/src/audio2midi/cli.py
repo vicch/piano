@@ -115,6 +115,8 @@ def main(argv: list[str] | None = None) -> int:
             paths,
             config,
             title=title,
+            select=args.select,
+            title_source="flag" if args.title else "derived",
             bpm=args.bpm,
             beats_per_bar=args.beats_per_bar,
             first_downbeat=args.first_downbeat,

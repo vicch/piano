@@ -2,12 +2,13 @@
 
 One atomic stage: always downloads (for URL input) and transcribes from start
 to finish. Output is the raw transcription MIDI plus audio2midi.report.json;
-cleaning and structuring live in midi2ly.
+cleaning and structuring live in midi2ly. Previous good outputs are only
+replaced after the new transcription succeeds; a failed run writes
+audio2midi.failed.report.json and leaves previous artifacts intact.
 """
 
 from __future__ import annotations
 
-import os
 import shutil
 import subprocess
 import time
@@ -17,8 +18,11 @@ from pianocore.config import Config
 from pianocore.console import log
 from pianocore.fs import (
     file_record,
+    outputs_records,
     refuse_output_overwriting_inputs,
+    remove_file_strict,
     remove_path,
+    replace_file,
     temp_output_path,
 )
 from pianocore.midi_analysis import analyze_midi
@@ -28,8 +32,12 @@ from pianocore.tools import command_version, detect_gpu, format_command
 
 from audio2midi.beat_checkpoint import ensure_beat_this_checkpoint
 from audio2midi.download import download_audio
-from audio2midi.models import AUDIO_EXTENSIONS, AudioPaths
-from audio2midi.transcribe import build_transcribe_command, run_transcribe
+from audio2midi.models import AudioPaths, find_downloaded_audio
+from audio2midi.transcribe import (
+    build_transcribe_command,
+    muscriptor_version,
+    run_transcribe,
+)
 
 AVAILABLE_PARAMETERS = [
     {
@@ -126,22 +134,12 @@ def _probe_audio_duration(audio_path: Path) -> float | None:
         return None
 
 
-def _remove_stale_downloads(work_dir: Path, basename: str) -> None:
-    if not work_dir.exists():
-        return
-    for path in work_dir.iterdir():
-        if (
-            path.is_file()
-            and path.stem == basename
-            and path.suffix.lower() in AUDIO_EXTENSIONS
-        ):
-            remove_path(path)
-
-
 def _parameters(
     song_title: str,
     config: Config,
     *,
+    select: str | int | None,
+    title_source: str,
     bpm: float | None,
     beats_per_bar: int | None,
     first_downbeat: float | None,
@@ -150,6 +148,8 @@ def _parameters(
 ) -> dict:
     return {
         "title": song_title,
+        "title_source": title_source,
+        "select": select,
         "model": config.muscriptor_model,
         "instruments": config.muscriptor_instruments,
         "torch_backend": config.muscriptor_torch_backend,
@@ -169,6 +169,8 @@ def run_pipeline(
     config: Config,
     *,
     title: str = "",
+    select: str | int | None = None,
+    title_source: str = "derived",
     bpm: float | None = None,
     beats_per_bar: int | None = None,
     first_downbeat: float | None = None,
@@ -182,6 +184,8 @@ def run_pipeline(
     parameters = _parameters(
         song_title,
         config,
+        select=select,
+        title_source=title_source,
         bpm=bpm,
         beats_per_bar=beats_per_bar,
         first_downbeat=first_downbeat,
@@ -195,20 +199,22 @@ def run_pipeline(
             "instruments": config.muscriptor_instruments,
             "torch_backend": config.muscriptor_torch_backend,
             "binary": config.muscriptor_bin or "uvx",
+            "version": None,
         }
     }
 
     try:
         paths.work_dir.mkdir(parents=True, exist_ok=True)
-        planned_outputs = [paths.transcribed_midi_path, paths.report_path]
+        planned_outputs = [
+            paths.transcribed_midi_path,
+            paths.report_path,
+            paths.failed_report_path,
+        ]
         local_inputs = [paths.source_audio] if paths.source_audio is not None else []
         refuse_output_overwriting_inputs(local_inputs, planned_outputs)
-        remove_path(paths.transcribed_midi_path)
-        remove_path(paths.report_path)
 
         audio_path = paths.source_audio
         if paths.source_url is not None:
-            _remove_stale_downloads(paths.work_dir, basename)
             log(f"Downloading audio with yt-dlp: {paths.source_url}")
             audio_path = download_audio(paths.source_url, paths.work_dir, basename)
             paths.source_audio = audio_path.resolve()
@@ -252,14 +258,17 @@ def run_pipeline(
             quantize=quantize,
             grid=grid,
         )
+        external_tools["muscriptor"]["command"] = list(command)
+        external_tools["muscriptor"]["command_line"] = format_command(command)
         log(f"  Command: {format_command(command)}")
         try:
             run_transcribe(command, temp_output, model=config.muscriptor_model)
-            os.replace(temp_output, paths.transcribed_midi_path)
+            replace_file(temp_output, paths.transcribed_midi_path)
         finally:
             remove_path(temp_output)
         log(f"  -> {paths.transcribed_midi_path}")
 
+        external_tools["muscriptor"]["version"] = muscriptor_version(config)
         analysis = analyze_midi(paths.transcribed_midi_path)
         duration = _probe_audio_duration(audio_path)
         if duration is not None:
@@ -268,7 +277,7 @@ def run_pipeline(
             duration = analysis["duration_seconds"]
             duration_source = "midi_note_span"
 
-        external_tools["gpu"] = detect_gpu()
+        external_tools["gpu_device_present"] = detect_gpu()
         ffprobe = shutil.which("ffprobe")
         if ffprobe:
             external_tools["ffprobe"] = command_version([ffprobe, "-version"])
@@ -298,15 +307,23 @@ def run_pipeline(
             external_tools=external_tools,
             statistics=statistics,
         )
+        remove_file_strict(paths.failed_report_path)
         write_report(paths.report_path, report)
         return paths
     except BaseException as exc:
         try:
             if paths.work_dir.exists():
+                artifact_paths = [paths.transcribed_midi_path]
+                if paths.source_url is not None:
+                    existing_download = find_downloaded_audio(
+                        paths.work_dir, basename
+                    )
+                    if existing_download is not None:
+                        artifact_paths.append(existing_download)
                 report = build_report(
                     "audio2midi",
                     inputs=inputs,
-                    outputs=[],
+                    outputs=outputs_records(artifact_paths),
                     parameters=parameters,
                     available_parameters=param_help(AVAILABLE_PARAMETERS),
                     runtime_seconds=time.perf_counter() - started,
@@ -315,7 +332,7 @@ def run_pipeline(
                     status="failed",
                     error=str(exc),
                 )
-                write_report(paths.report_path, report)
+                write_report(paths.failed_report_path, report)
         except Exception:
             pass
         raise

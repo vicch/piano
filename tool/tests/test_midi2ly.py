@@ -382,24 +382,89 @@ def test_clean_closes_unclosed_notes_at_track_end(tmp_path):
 # ---------------------------------------------------------------------------
 
 
+def _write_audio2midi_report(
+    report_path: Path,
+    midi_path: Path,
+    *,
+    status: str = "ok",
+    recorded_hash: str | None = None,
+    output_name: str = "transcribed.mid",
+):
+    digest = recorded_hash or hashlib.sha256(midi_path.read_bytes()).hexdigest()
+    payload = {
+        "stage": "audio2midi",
+        "status": status,
+        "outputs": [
+            {
+                "path": f"C:/somewhere/{output_name}",
+                "sha256": digest,
+                "size": midi_path.stat().st_size,
+            }
+        ],
+    }
+    report_path.write_text(json.dumps(payload), encoding="utf-8")
+
+
 def test_cleaning_decision_auto_and_flags(tmp_path):
     midi = tmp_path / "transcribed.mid"
-    midi.write_bytes(b"x")
-    ran, reason, has_report = cleaning_decision(midi, None)
-    assert ran is False and "no audio2midi.report.json" in reason and has_report is False
+    midi.write_bytes(b"original")
+    report = tmp_path / "audio2midi.report.json"
 
-    (tmp_path / "audio2midi.report.json").write_text("{}", encoding="utf-8")
     ran, reason, has_report = cleaning_decision(midi, None)
-    assert ran is True and "audio2midi.report.json found" in reason and has_report is True
+    assert ran is False
+    assert reason == "auto: no audio2midi report next to input"
+    assert has_report is False
 
+    _write_audio2midi_report(report, midi)
+    ran, reason, has_report = cleaning_decision(midi, None)
+    assert ran is True
+    assert reason == "auto: audio2midi report matches input hash"
+    assert has_report is True
+    assert cleaning_decision(midi, None)[0] is True
+
+    # status "success" is also accepted.
+    _write_audio2midi_report(report, midi, status="success")
+    assert cleaning_decision(midi, None) == (
+        True,
+        "auto: audio2midi report matches input hash",
+        True,
+    )
+
+    # Manually edited MIDI beside the report -> hash differs -> OFF.
+    midi.write_bytes(b"edited")
+    ran, reason, has_report = cleaning_decision(midi, None)
+    assert ran is False
+    assert reason == (
+        "auto: sibling report found but input hash differs "
+        "(manually edited or different file)"
+    )
+    assert has_report is True
+
+    # Failed-run status -> OFF.
+    _write_audio2midi_report(report, midi, status="failed")
+    ran, reason, _ = cleaning_decision(midi, None)
+    assert ran is False
+    assert reason == "auto: sibling report is a failed run"
+
+    # Missing status counts as failed/not successful.
+    report.write_text(json.dumps({"outputs": []}), encoding="utf-8")
+    assert cleaning_decision(midi, None)[1] == "auto: sibling report is a failed run"
+
+    # Explicit flags override every auto case.
     ran, reason, _ = cleaning_decision(midi, False)
-    assert ran is False and "flag" in reason
+    assert ran is False and reason == "flag: --no-clean"
     ran, reason, _ = cleaning_decision(midi, True)
-    assert ran is True and "flag" in reason
+    assert ran is True and reason == "flag: --clean"
 
-    (tmp_path / "audio2midi.report.json").unlink()
+    _write_audio2midi_report(report, midi)
+    ran, reason, _ = cleaning_decision(midi, False)
+    assert ran is False and reason == "flag: --no-clean"
     ran, reason, _ = cleaning_decision(midi, True)
-    assert ran is True and "flag" in reason
+    assert ran is True and reason == "flag: --clean"
+
+    report.unlink()
+    ran, reason, _ = cleaning_decision(midi, True)
+    assert ran is True and reason == "flag: --clean"
 
 
 # ---------------------------------------------------------------------------
@@ -449,13 +514,15 @@ def test_run_pipeline_manual_midi_cleaning_off_by_default(tmp_path, monkeypatch)
     assert report["status"] == "ok"
     assert report["parameters"]["clean"] is False
     assert report["parameters"]["clean_flag"] is None
+    assert report["parameters"]["select"] is None
+    assert report["parameters"]["title_source"] == "derived"
     assert report["parameters"]["merge_gap_ms"] == 30.0
     assert report["parameters"]["min_note_ms"] == 30.0
     assert report["parameters"]["chunk_seconds"] == 20.0
     assert report["parameters"]["midi_measures_2x_less"] is True
     cleaning = report["statistics"]["cleaning"]
     assert cleaning["ran"] is False
-    assert "auto: no audio2midi.report.json" in cleaning["reason"]
+    assert cleaning["reason"] == "auto: no audio2midi report next to input"
     assert cleaning["stats"] is None
     names = {item["name"] for item in report["available_parameters"]}
     assert {"--clean/--no-clean", "--merge-gap-ms", "--min-note-ms", "--chunk-seconds"} <= names
@@ -471,16 +538,15 @@ def test_run_pipeline_manual_midi_cleaning_off_by_default(tmp_path, monkeypatch)
     assert report["external_tools"]["musescore"]["version"] == "MuseScore4 4.7.4"
 
 
-def test_run_pipeline_auto_enables_cleaning_when_audio2midi_report_is_sibling(
+def test_run_pipeline_auto_enables_cleaning_and_reuses_target_dir(
     tmp_path, monkeypatch
 ):
     monkeypatch.chdir(tmp_path)
     piece_dir = tmp_path / "sheet" / "AutoSong"
-    piece_dir.mkdir(parents=True)
-    source_midi = _basic_midi(piece_dir / "transcribed.mid")
-    (piece_dir / "audio2midi.report.json").write_text(
-        json.dumps({"stage": "audio2midi"}), encoding="utf-8"
-    )
+    target_dir = piece_dir / "AutoSong (YouTube -x)"
+    target_dir.mkdir(parents=True)
+    source_midi = _basic_midi(target_dir / "transcribed.mid")
+    _write_audio2midi_report(target_dir / "audio2midi.report.json", source_midi)
 
     structure_calls: list[str] = []
     monkeypatch.setattr(
@@ -493,18 +559,27 @@ def test_run_pipeline_auto_enables_cleaning_when_audio2midi_report_is_sibling(
     monkeypatch.setattr("midi2ly.pipeline.command_version", lambda *a, **k: None)
 
     paths, title = MidiPaths.from_target(source_midi)
-    work_dir = piece_dir / "transcribed"
+    assert paths.work_dir == target_dir.resolve()
+    assert paths.piece_dir == piece_dir.resolve()
+    assert title == "AutoSong (YouTube -x)"
     config = Config.load()
     run_pipeline(paths, config, title=title)
 
-    assert structure_calls == ["cleaned.mid"]
+    work_dir = target_dir
+    assert not (target_dir / "transcribed").exists()
+    assert len(structure_calls) == 1
+    assert structure_calls[0].startswith(".cleaned.")
+    assert structure_calls[0].endswith(".tmp.mid")
     assert (work_dir / "cleaned.mid").exists()
-    assert (work_dir / "transcribed.ly").exists()
+    assert (work_dir / "AutoSong (YouTube -x).ly").exists()
     report = json.loads((work_dir / "midi2ly.report.json").read_text(encoding="utf-8"))
     assert report["parameters"]["clean"] is True
+    assert report["parameters"]["title"] == "AutoSong (YouTube -x)"
+    assert report["parameters"]["title_source"] == "derived"
+    assert report["parameters"]["select"] is None
     cleaning = report["statistics"]["cleaning"]
     assert cleaning["ran"] is True
-    assert "auto: audio2midi.report.json found" in cleaning["reason"]
+    assert cleaning["reason"] == "auto: audio2midi report matches input hash"
     assert cleaning["stats"]["raw_notes"] == 3
     assert cleaning["stats"]["merges"] == 1
     assert cleaning["stats"]["clean_notes"] == 2
@@ -517,7 +592,7 @@ def test_run_pipeline_clean_flag_overrides_auto_detection(tmp_path, monkeypatch)
     piece_dir = tmp_path / "sheet" / "Override"
     piece_dir.mkdir(parents=True)
     source_midi = _basic_midi(piece_dir / "Override.mid")
-    (piece_dir / "audio2midi.report.json").write_text("{}", encoding="utf-8")
+    _write_audio2midi_report(piece_dir / "audio2midi.report.json", source_midi)
 
     structure_calls: list[str] = []
     monkeypatch.setattr(
@@ -530,7 +605,7 @@ def test_run_pipeline_clean_flag_overrides_auto_detection(tmp_path, monkeypatch)
     monkeypatch.setattr("midi2ly.pipeline.command_version", lambda *a, **k: None)
 
     paths, title = MidiPaths.from_target(source_midi)
-    work_dir = piece_dir / "Override"
+    work_dir = piece_dir
     run_pipeline(paths, Config.load(), title=title, clean=False, merge_gap_ms=45.0)
     assert structure_calls == ["Override.mid"]
     assert not (work_dir / "cleaned.mid").exists()
@@ -540,44 +615,88 @@ def test_run_pipeline_clean_flag_overrides_auto_detection(tmp_path, monkeypatch)
     assert report["parameters"]["merge_gap_ms"] == 45.0
     cleaning = report["statistics"]["cleaning"]
     assert cleaning["ran"] is False
-    assert "flag: --no-clean" in cleaning["reason"]
+    assert cleaning["reason"] == "flag: --no-clean"
 
     # Rerun with --clean forced on and a changed merge gap.
     structure_calls.clear()
     paths, title = MidiPaths.from_target(source_midi)
     run_pipeline(paths, Config.load(), title=title, clean=True, merge_gap_ms=500.0)
-    assert structure_calls == ["cleaned.mid"]
+    assert len(structure_calls) == 1
+    assert structure_calls[0].startswith(".cleaned.")
+    assert structure_calls[0].endswith(".tmp.mid")
     assert (work_dir / "cleaned.mid").exists()
     report = json.loads((work_dir / "midi2ly.report.json").read_text(encoding="utf-8"))
     assert report["parameters"]["clean"] is True
     assert report["parameters"]["clean_flag"] is True
     assert report["parameters"]["merge_gap_ms"] == 500.0
     assert report["statistics"]["cleaning"]["ran"] is True
-    assert "flag: --clean" in report["statistics"]["cleaning"]["reason"]
+    assert report["statistics"]["cleaning"]["reason"] == "flag: --clean"
     assert report["statistics"]["cleaning"]["stats"]["merge_gap_ms"] == 500.0
     assert report["statistics"]["cleaning"]["stats"]["merges"] == 1
 
 
-def test_run_pipeline_failure_deletes_stale_outputs_and_writes_failed_report(
+def _snapshot(work_dir: Path) -> dict[str, bytes]:
+    snapshot: dict[str, bytes] = {}
+    for path in sorted(work_dir.rglob("*")):
+        if path.is_file():
+            snapshot[str(path.relative_to(work_dir))] = path.read_bytes()
+    return snapshot
+
+
+def test_run_pipeline_failed_rerun_preserves_outputs_and_chunk_dirs(
     tmp_path, monkeypatch
 ):
     monkeypatch.chdir(tmp_path)
     piece_dir, work_dir = _prepare_piece(tmp_path, "Boom")
-    (work_dir / "Boom.ly").write_text("stale", encoding="utf-8")
+
+    monkeypatch.setattr("midi2ly.pipeline.midi_to_musicxml", _mock_structure_factory())
+    monkeypatch.setattr("midi2ly.pipeline.translate_all_chunks", _mock_translate_all_chunks)
+    monkeypatch.setattr(
+        "midi2ly.pipeline.resolve_mscore_binary", lambda override: Path("mscore")
+    )
+    monkeypatch.setattr("midi2ly.pipeline.command_version", lambda *a, **k: None)
+
+    paths, title = MidiPaths.from_target("Boom")
+    run_pipeline(paths, Config.load(), title=title)
+    # Distinct known directory contents to prove the directory swap replaces them.
+    (work_dir / "chunks" / "marker.txt").write_text("old-chunks", encoding="utf-8")
+    (work_dir / "lilypond_chunks" / "marker.txt").write_text(
+        "old-ly-chunks", encoding="utf-8"
+    )
+    before = _snapshot(work_dir)
 
     monkeypatch.setattr(
         "midi2ly.pipeline.midi_to_musicxml", _mock_structure_factory(fail=True)
     )
-    monkeypatch.setattr("midi2ly.pipeline.translate_all_chunks", _mock_translate_all_chunks)
-
-    paths, title = MidiPaths.from_target("Boom")
     with pytest.raises(RuntimeError, match="MuseScore exploded"):
         run_pipeline(paths, Config.load(), title=title)
-    assert not (work_dir / "Boom.ly").exists()
+    after = _snapshot(work_dir)
+    after.pop("midi2ly.failed.report.json", None)
+    assert after == before
     assert list(work_dir.glob("*.tmp*")) == []
+    assert list(work_dir.glob(".*.tmp*")) == []
+    failed = json.loads(
+        (work_dir / "midi2ly.failed.report.json").read_text(encoding="utf-8")
+    )
+    assert failed["status"] == "failed"
+    assert "MuseScore exploded" in failed["error"]
+    assert failed["parameters"]["merge_gap_ms"] == 30.0
+    failed_outputs = {Path(item["path"]): item for item in failed["outputs"]}
+    assert (work_dir / "Boom.ly") in failed_outputs
+    assert failed_outputs[work_dir / "Boom.ly"]["sha256"] == hashlib.sha256(
+        (work_dir / "Boom.ly").read_bytes()
+    ).hexdigest()
+    assert (work_dir / "chunks" / "marker.txt") in failed_outputs
+
+    # A successful rerun swaps the chunk dirs (removing the marker files) and
+    # removes the stale failed report.
+    monkeypatch.setattr("midi2ly.pipeline.midi_to_musicxml", _mock_structure_factory())
+    run_pipeline(paths, Config.load(), title=title)
+    assert not (work_dir / "chunks" / "marker.txt").exists()
+    assert not (work_dir / "lilypond_chunks" / "marker.txt").exists()
+    assert not (work_dir / "midi2ly.failed.report.json").exists()
     report = json.loads((work_dir / "midi2ly.report.json").read_text(encoding="utf-8"))
-    assert report["status"] == "failed"
-    assert "MuseScore exploded" in report["error"]
+    assert report["status"] == "ok"
 
 
 def test_run_pipeline_reads_external_midi_in_place(tmp_path, monkeypatch):

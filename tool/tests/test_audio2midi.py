@@ -469,6 +469,9 @@ def test_pipeline_audio_end_to_end_mocked(tmp_path, monkeypatch):
     monkeypatch.setattr("audio2midi.pipeline.run_transcribe", fake_run_transcribe)
     monkeypatch.setattr("audio2midi.pipeline._probe_audio_duration", lambda path: 12.5)
     monkeypatch.setattr(
+        "audio2midi.pipeline.muscriptor_version", lambda config, **kwargs: "0.4.0"
+    )
+    monkeypatch.setattr(
         "audio2midi.pipeline.detect_gpu", lambda: {"devices": ["RTX 3080, 1"]}
     )
     monkeypatch.setattr(
@@ -509,6 +512,8 @@ def test_pipeline_audio_end_to_end_mocked(tmp_path, monkeypatch):
     assert report["parameters"]["bpm"] is None
     assert report["parameters"]["quantize"] is None
     assert report["parameters"]["grid"] is None
+    assert report["parameters"]["select"] is None
+    assert report["parameters"]["title_source"] == "derived"
     names = {item["name"] for item in report["available_parameters"]}
     assert {"--model", "--instruments", "--bpm", "--beats-per-bar", "--grid"} <= names
     assert all("description" in item and "default" in item for item in report["available_parameters"])
@@ -529,10 +534,18 @@ def test_pipeline_audio_end_to_end_mocked(tmp_path, monkeypatch):
     assert raw_tracks["acoustic piano"] == 3
     assert raw_tracks["acoustic guitar"] == 1
     assert report["external_tools"]["muscriptor"]["model"] == "large"
-    assert report["external_tools"]["gpu"] == {"devices": ["RTX 3080, 1"]}
+    assert report["external_tools"]["muscriptor"]["version"] == "0.4.0"
+    assert report["external_tools"]["muscriptor"]["command"] == command
+    assert "--torch-backend=cu128" in report["external_tools"]["muscriptor"]["command_line"] or (
+        sys.platform != "win32"
+    )
+    assert report["external_tools"]["gpu_device_present"] == {
+        "devices": ["RTX 3080, 1"]
+    }
+    assert "gpu" not in report["external_tools"]
 
 
-def test_pipeline_failure_deletes_stale_primary_and_writes_failed_report(
+def test_pipeline_failed_rerun_preserves_previous_outputs_and_report(
     tmp_path, monkeypatch
 ):
     monkeypatch.chdir(tmp_path)
@@ -541,7 +554,8 @@ def test_pipeline_failure_deletes_stale_primary_and_writes_failed_report(
     (piece_dir / "Fail Song.wav").write_bytes(b"audio")
     work_dir = piece_dir / "Fail Song"
     work_dir.mkdir()
-    (work_dir / "transcribed.mid").write_bytes(b"stale")
+    (work_dir / "transcribed.mid").write_bytes(b"previous-good-midi")
+    (work_dir / "audio2midi.report.json").write_bytes(b"previous-good-report")
 
     monkeypatch.setattr(
         "audio2midi.pipeline.ensure_beat_this_checkpoint", lambda: None
@@ -553,13 +567,47 @@ def test_pipeline_failure_deletes_stale_primary_and_writes_failed_report(
     paths, title = AudioPaths.from_target("Fail Song")
     with pytest.raises(MuscriptorError, match="boom"):
         run_pipeline(paths, Config.load(), title=title)
-    assert not (work_dir / "transcribed.mid").exists()
+    assert (work_dir / "transcribed.mid").read_bytes() == b"previous-good-midi"
+    assert (work_dir / "audio2midi.report.json").read_bytes() == b"previous-good-report"
     assert list(work_dir.glob("*.tmp*")) == []
-    report = json.loads(
-        (work_dir / "audio2midi.report.json").read_text(encoding="utf-8")
+    failed = json.loads(
+        (work_dir / "audio2midi.failed.report.json").read_text(encoding="utf-8")
     )
-    assert report["status"] == "failed"
-    assert "boom" in report["error"]
+    assert failed["status"] == "failed"
+    assert "boom" in failed["error"]
+    assert failed["parameters"]["model"] == "large"
+    outputs = failed["outputs"]
+    assert [Path(item["path"]).name for item in outputs] == ["transcribed.mid"]
+    assert outputs[0]["sha256"] == hashlib.sha256(b"previous-good-midi").hexdigest()
+    assert outputs[0]["size"] == len(b"previous-good-midi")
+
+
+def test_pipeline_successful_rerun_removes_stale_failed_report(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    piece_dir = tmp_path / "sheet" / "Good Song"
+    piece_dir.mkdir(parents=True)
+    (piece_dir / "Good Song.mp3").write_bytes(b"audio")
+    work_dir = piece_dir / "Good Song"
+    work_dir.mkdir()
+    (work_dir / "audio2midi.failed.report.json").write_text("{}", encoding="utf-8")
+
+    def fake_run_transcribe(command, output_path, *, model, timeout=3600.0):
+        _write_fake_raw(output_path)
+
+    monkeypatch.setattr(
+        "audio2midi.pipeline.ensure_beat_this_checkpoint", lambda: None
+    )
+    monkeypatch.setattr("audio2midi.pipeline.run_transcribe", fake_run_transcribe)
+    monkeypatch.setattr("audio2midi.pipeline._probe_audio_duration", lambda p: 1.0)
+    monkeypatch.setattr("audio2midi.pipeline.muscriptor_version", lambda c, **k: None)
+    monkeypatch.setattr("audio2midi.pipeline.detect_gpu", lambda: None)
+    monkeypatch.setattr("audio2midi.pipeline.command_version", lambda *a, **k: None)
+
+    paths, title = AudioPaths.from_target("Good Song")
+    run_pipeline(paths, Config.load(), title=title)
+    assert not (work_dir / "audio2midi.failed.report.json").exists()
+    assert (work_dir / "audio2midi.report.json").exists()
+    assert (work_dir / "transcribed.mid").exists()
 
 
 def test_pipeline_url_download_goes_to_work_dir(tmp_path, monkeypatch):
@@ -584,6 +632,7 @@ def test_pipeline_url_download_goes_to_work_dir(tmp_path, monkeypatch):
     monkeypatch.setattr("audio2midi.pipeline.download_audio", fake_download)
     monkeypatch.setattr("audio2midi.pipeline.run_transcribe", fake_run_transcribe)
     monkeypatch.setattr("audio2midi.pipeline._probe_audio_duration", lambda path: 3.0)
+    monkeypatch.setattr("audio2midi.pipeline.muscriptor_version", lambda c, **k: None)
     monkeypatch.setattr("audio2midi.pipeline.detect_gpu", lambda: None)
     monkeypatch.setattr("audio2midi.pipeline.command_version", lambda *a, **k: None)
 
@@ -625,11 +674,16 @@ def test_cli_main_passes_through_options_and_reports_auth_error(
     )
     monkeypatch.setattr("audio2midi.pipeline.run_transcribe", fake_run_transcribe)
     monkeypatch.setattr("audio2midi.pipeline._probe_audio_duration", lambda path: None)
+    monkeypatch.setattr("audio2midi.pipeline.muscriptor_version", lambda c, **k: None)
     monkeypatch.setattr("audio2midi.pipeline.detect_gpu", lambda: None)
     monkeypatch.setattr("audio2midi.pipeline.command_version", lambda *a, **k: None)
 
     exit_code = main(
         [
+            "Cli",
+            "--title",
+            "Custom Title",
+            "--select",
             "Cli",
             "--model",
             "medium",
@@ -661,6 +715,10 @@ def test_cli_main_passes_through_options_and_reports_auth_error(
     assert report["parameters"]["model"] == "medium"
     assert report["parameters"]["bpm"] == 86.5
     assert report["parameters"]["quantize"] is True
+    assert report["parameters"]["select"] == "Cli"
+    assert report["parameters"]["title"] == "Custom Title"
+    assert report["parameters"]["title_source"] == "flag"
+    assert report["external_tools"]["muscriptor"]["command"] == command
     assert report["statistics"]["audio_duration_source"] == "midi_note_span"
 
     capsys.readouterr()
@@ -771,8 +829,10 @@ def test_download_audio_keeps_original_format(tmp_path, monkeypatch):
 
     def fake_run(command, **kwargs):
         captured["command"] = command
-        work_dir.mkdir(parents=True, exist_ok=True)
-        (work_dir / "Clip.webm").write_bytes(b"webm-bytes")
+        template = command[command.index("-o") + 1]
+        temp_path = Path(template.replace("%(ext)s", ".webm"))
+        temp_path.parent.mkdir(parents=True, exist_ok=True)
+        temp_path.write_bytes(b"webm-bytes")
         return subprocess.CompletedProcess(command, 0, "", "")
 
     monkeypatch.setattr(download.importlib.util, "find_spec", lambda name: object())
@@ -781,6 +841,57 @@ def test_download_audio_keeps_original_format(tmp_path, monkeypatch):
     assert result == work_dir / "Clip.webm"
     assert result.read_bytes() == b"webm-bytes"
     assert "--audio-format" not in captured["command"]
+    assert list(work_dir.glob(".*.tmp*")) == []
+    assert [p.name for p in work_dir.iterdir()] == ["Clip.webm"]
+
+
+def test_download_failure_keeps_previous_audio(tmp_path, monkeypatch):
+    work_dir = tmp_path / "work"
+    work_dir.mkdir()
+    previous = work_dir / "Clip.m4a"
+    previous.write_bytes(b"previous-audio")
+
+    def failing_run(command, **kwargs):
+        template = command[command.index("-o") + 1]
+        temp_path = Path(template.replace("%(ext)s", ".m4a"))
+        temp_path.write_bytes(b"partial-download")
+        return subprocess.CompletedProcess(command, 1, "", "network error")
+
+    monkeypatch.setattr(download.importlib.util, "find_spec", lambda name: object())
+    monkeypatch.setattr(download.subprocess, "run", failing_run)
+    with pytest.raises(RuntimeError, match="yt-dlp failed"):
+        download.download_audio("https://youtu.be/abc123", work_dir, "Clip")
+    assert previous.read_bytes() == b"previous-audio"
+    assert [p.name for p in work_dir.iterdir()] == ["Clip.m4a"]
+
+
+def test_muscriptor_version_uses_uvx_environment(monkeypatch):
+    from audio2midi.transcribe import muscriptor_version
+
+    captured: dict = {}
+
+    def fake_run(command, **kwargs):
+        captured["command"] = command
+        return subprocess.CompletedProcess(command, 0, "0.4.0\n", "")
+
+    monkeypatch.setattr("audio2midi.transcribe.subprocess.run", fake_run)
+    config = Config(muscriptor_torch_backend="cu128")
+    assert muscriptor_version(config) == "0.4.0"
+    assert captured["command"][:4] == [
+        "uvx",
+        "--torch-backend=cu128",
+        "--from",
+        "muscriptor",
+    ]
+    assert "importlib.metadata" in captured["command"][-1]
+    assert muscriptor_version(Config(muscriptor_bin="C:/local/muscriptor.exe")) is None
+
+
+def test_auth_failure_detects_gated_repo_error_typo_fixed():
+    from audio2midi.transcribe import is_auth_failure
+
+    assert is_auth_failure("GatedRepoError: Cannot access gated repo")
+    assert not is_auth_failure("CUDA out of memory")
 
 
 # ---------------------------------------------------------------------------

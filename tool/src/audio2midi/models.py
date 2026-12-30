@@ -9,6 +9,7 @@ from pianocore.config import project_root
 from pianocore.models import natural_sort_key, slugify_title
 from pianocore.targets import (
     TargetCandidate,
+    explicit_target_layout,
     resolve_target_path,
     select_candidate,
     target_key_for,
@@ -120,6 +121,10 @@ class AudioPaths:
     def report_path(self) -> Path:
         return self.work_dir / "audio2midi.report.json"
 
+    @property
+    def failed_report_path(self) -> Path:
+        return self.work_dir / "audio2midi.failed.report.json"
+
     @classmethod
     def _build(
         cls,
@@ -129,17 +134,25 @@ class AudioPaths:
         source_audio: Path | None,
         source_url: str | None,
         title: str | None,
+        work_dir: Path | None = None,
+        title_fallback: str | None = None,
     ) -> tuple["AudioPaths", str]:
         if title:
             song_title = title
+        elif title_fallback:
+            song_title = title_fallback
         elif source_audio is not None:
             song_title = source_audio.stem
         else:
             song_title = target_key or piece_dir.name
-        work_dir = (piece_dir / target_key).resolve()
+        resolved_work_dir = (
+            Path(work_dir).resolve()
+            if work_dir is not None
+            else (piece_dir / target_key).resolve()
+        )
         paths = cls(
             piece_dir=piece_dir,
-            work_dir=work_dir,
+            work_dir=resolved_work_dir,
             target_key=target_key,
             source_audio=source_audio.resolve() if source_audio else None,
             source_url=source_url,
@@ -177,6 +190,18 @@ class AudioPaths:
         if explicit_file is not None:
             suffix = explicit_file.suffix.lower()
             if suffix in AUDIO_EXTENSIONS:
+                layout = explicit_target_layout(explicit_file)
+                if layout is not None:
+                    layout_piece_dir, layout_work_dir, layout_key = layout
+                    return cls._build(
+                        layout_piece_dir,
+                        layout_key,
+                        source_audio=explicit_file,
+                        source_url=None,
+                        title=title or "",
+                        work_dir=layout_work_dir,
+                        title_fallback=layout_key,
+                    )
                 target_key = target_key_for(explicit_file.stem, explicit_file.stem)
                 return cls._build(
                     piece_dir,

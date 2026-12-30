@@ -298,6 +298,8 @@ def test_pipeline_writes_outputs_report_and_ascii_logs(tmp_path, monkeypatch):
     assert report["parameters"]["seed"] == 99
     assert report["parameters"]["tempo"] == 100.0
     assert report["parameters"]["title"] == "Minuet"
+    assert report["parameters"]["title_source"] == "derived"
+    assert report["parameters"]["select"] is None
     names = {item["name"] for item in report["available_parameters"]}
     assert {"--seed", "--tempo"} <= names
     assert all("default" in item and "description" in item for item in report["available_parameters"])
@@ -317,14 +319,19 @@ def test_pipeline_writes_outputs_report_and_ascii_logs(tmp_path, monkeypatch):
     assert report["timestamp"].endswith("Z")
 
 
-def test_pipeline_failure_removes_stale_primary_output(tmp_path, monkeypatch):
+def test_pipeline_failed_rerun_preserves_previous_outputs_and_report(
+    tmp_path, monkeypatch
+):
     monkeypatch.chdir(tmp_path)
     piece = tmp_path / "sheet" / "FailSong"
     piece.mkdir(parents=True)
     _ly_path, midi_path = _minuet_midi(piece)
     paths = resolve_target(midi_path, title="FailSong")
     paths.work_dir.mkdir(parents=True)
-    paths.mp3_path.write_bytes(b"stale-mp3")
+    paths.expressive_midi.write_bytes(b"previous-expressive")
+    paths.wav_path.write_bytes(b"previous-wav")
+    paths.mp3_path.write_bytes(b"previous-mp3")
+    paths.report_path.write_bytes(b"previous-report")
 
     class FakeSampler:
         sr = 8000
@@ -343,8 +350,31 @@ def test_pipeline_failure_removes_stale_primary_output(tmp_path, monkeypatch):
 
     with pytest.raises(RuntimeError, match="render failed"):
         run_pipeline(paths, Config.load(), log=lambda message: None)
-    assert not paths.mp3_path.exists()
+    assert paths.expressive_midi.read_bytes() == b"previous-expressive"
+    assert paths.wav_path.read_bytes() == b"previous-wav"
+    assert paths.mp3_path.read_bytes() == b"previous-mp3"
+    assert paths.report_path.read_bytes() == b"previous-report"
     assert list(paths.work_dir.glob("*.tmp*")) == []
+    failed = json.loads(paths.failed_report_path.read_text(encoding="utf-8"))
+    assert failed["status"] == "failed"
+    assert "render failed" in failed["error"]
+    assert failed["parameters"]["seed"] == 1847
+    failed_outputs = {Path(item["path"]): item for item in failed["outputs"]}
+    assert failed_outputs[paths.mp3_path]["sha256"] == hashlib.sha256(b"previous-mp3").hexdigest()
+    assert failed_outputs[paths.wav_path]["sha256"] == hashlib.sha256(b"previous-wav").hexdigest()
+
+    # A successful rerun replaces all artifacts and removes the stale failed report.
+    def fake_render(events, sampler, *, duration, seed=1847, **kwargs):
+        return np.zeros((100, 2), dtype=np.float32)
+
+    def fake_encode(wav_path, mp3_path, ffmpeg_bin="ffmpeg", **kwargs):
+        mp3_path.write_bytes(b"new-mp3")
+
+    monkeypatch.setattr("ly2audio.pipeline.render", fake_render)
+    monkeypatch.setattr("ly2audio.pipeline.encode_mp3", fake_encode)
+    monkeypatch.setattr("ly2audio.pipeline.command_version", lambda *a, **k: None)
+    run_pipeline(paths, Config.load(), log=lambda message: None)
+    assert paths.mp3_path.read_bytes() == b"new-mp3"
+    assert not paths.failed_report_path.exists()
     report = json.loads(paths.report_path.read_text(encoding="utf-8"))
-    assert report["status"] == "failed"
-    assert "render failed" in report["error"]
+    assert report["status"] == "ok"

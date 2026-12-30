@@ -8,6 +8,8 @@ from pathlib import Path
 
 from dotenv import dotenv_values, find_dotenv, load_dotenv
 
+from pianocore.console import err
+
 DEFAULT_CHUNK_SECONDS = 20
 DEFAULT_MUSCRIPTOR_MODEL = "large"
 DEFAULT_MUSCRIPTOR_INSTRUMENTS = "acoustic_piano"
@@ -16,6 +18,10 @@ DEFAULT_SEED = 1847
 DEFAULT_MERGE_GAP_MS = 30.0
 DEFAULT_MIN_NOTE_MS = 30.0
 
+SILENT_ENV_KEYS = {
+    "HF_TOKEN",
+    "HUGGING_FACE_HUB_TOKEN",
+}
 KNOWN_ENV_KEYS = {
     "MSCORE_BIN",
     "MSCORE_MIDI_OPS",
@@ -26,6 +32,7 @@ KNOWN_ENV_KEYS = {
     "MUSCRIPTOR_BIN",
     "MUSCRIPTOR_INSTRUMENTS",
     "MUSCRIPTOR_SKIP_BEAT_CHECKPOINT",
+    *SILENT_ENV_KEYS,
 }
 
 
@@ -39,7 +46,15 @@ def _truthy(raw: str | None) -> bool:
 
 
 def _load_env(env_file: Path | None) -> Path | None:
-    """Load .env settings, rejecting missing explicit files and unknown keys."""
+    """Load .env settings.
+
+    - A missing explicitly specified ``--env-file`` is a hard error.
+    - Unknown keys in the env file warn on stderr and are ignored.
+      ``HF_TOKEN`` and ``HUGGING_FACE_HUB_TOKEN`` are allowlisted silently.
+    - Precedence: already-set process environment variables win over .env file
+      values (python-dotenv override=False); explicit arguments passed to
+      ``Config.load`` (e.g. CLI flags) win over both.
+    """
     if env_file is not None:
         path = Path(env_file)
         if not path.is_file():
@@ -53,10 +68,11 @@ def _load_env(env_file: Path | None) -> Path | None:
         values = dotenv_values(source)
         unknown = sorted(key for key in values if key not in KNOWN_ENV_KEYS)
         if unknown:
-            raise ValueError(
-                f"Unknown configuration key(s) in {source}: {', '.join(unknown)}. "
-                f"Known keys: {', '.join(sorted(KNOWN_ENV_KEYS))}"
+            err(
+                "Warning: ignoring unknown configuration key(s) in "
+                f"{source}: {', '.join(unknown)}"
             )
+        # override=False: values already present in the process environment win.
         load_dotenv(dotenv_path=source)
     return source
 

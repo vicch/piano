@@ -32,7 +32,7 @@ class MuscriptorAuthError(MuscriptorError):
 
 _AUTH_HINT_RE = re.compile(
     r"("
-    r"gated|gatedreporerror|401|403|unauthori[sz]ed|authenticat|"
+    r"gated|gatedrepoerror|401|403|unauthori[sz]ed|authenticat|"
     r"hf_token|hf auth|cannot download|"
     r"accept (?:the )?(?:model )?licen[cs]e|must accept|access to model|"
     r"token is (?:not )?(?:set|invalid)"
@@ -100,6 +100,41 @@ def build_transcribe_command(
     if grid is not None:
         command += ["--grid", str(grid)]
     return command
+
+
+def muscriptor_version(config: Config, *, timeout: float = 30.0) -> str | None:
+    """Best-effort MuScriptor package version from the uvx environment."""
+    if config.muscriptor_bin:
+        return None
+    command = ["uvx"]
+    if config.muscriptor_torch_backend:
+        command.append(f"--torch-backend={config.muscriptor_torch_backend}")
+    command += [
+        "--from",
+        "muscriptor",
+        "python",
+        "-c",
+        "import importlib.metadata as m; print(m.version('muscriptor'))",
+    ]
+    try:
+        proc = subprocess.run(
+            command,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+            stdin=subprocess.DEVNULL,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if proc.returncode != 0:
+        return None
+    for line in reversed((proc.stdout or "").splitlines()):
+        candidate = line.strip()
+        if re.fullmatch(r"\d+(?:\.\d+)+(?:[A-Za-z0-9.+-]*)?", candidate):
+            return candidate
+    return None
 
 
 def _child_env() -> dict[str, str]:

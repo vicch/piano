@@ -1,12 +1,14 @@
 """ly2audio stage: LilyPond score + MIDI -> expressive piano MP3.
 
 One atomic stage: always runs perform -> render -> encode from start to finish,
-overwriting its own outputs and writing ly2audio.report.json.
+writing ly2audio.report.json. New outputs are staged as temp files in the work
+directory and replace the previous good outputs only after all steps succeed; a
+failed run writes ly2audio.failed.report.json and leaves previous artifacts
+byte-identical.
 """
 
 from __future__ import annotations
 
-import os
 import time
 from pathlib import Path
 
@@ -16,7 +18,9 @@ from pianocore.fs import (
     file_record,
     outputs_records,
     refuse_output_overwriting_inputs,
+    remove_file_strict,
     remove_path,
+    replace_file,
     temp_output_path,
 )
 from pianocore.report import build_report, param_help, write_report
@@ -32,7 +36,6 @@ from ly2audio.sampler import PianoSampler
 from ly2audio.score import build_score
 
 STAGE_NAME = "ly2audio"
-ALL_STEPS = ("perform", "render", "encode")
 
 AVAILABLE_PARAMETERS = [
     {
@@ -73,6 +76,8 @@ def run_pipeline(
     config: Config,
     *,
     tempo: float | None = None,
+    select: str | int | None = None,
+    title_source: str = "derived",
     log=None,
 ) -> None:
     """Run perform -> render -> encode in one go and write the stage report."""
@@ -86,6 +91,8 @@ def run_pipeline(
     external_tools: dict = {}
     parameters = {
         "title": paths.title,
+        "title_source": title_source,
+        "select": select,
         "seed": config.seed,
         "tempo": tempo,
         "ffmpeg_bin": config.ffmpeg_bin,
@@ -94,24 +101,24 @@ def run_pipeline(
     }
     statistics: dict = {}
 
+    artifact_paths = [paths.mp3_path, paths.expressive_midi, paths.wav_path]
+    temp_midi: Path | None = None
+    temp_wav: Path | None = None
+    temp_mp3: Path | None = None
+
     try:
         inputs.append(file_record(paths.midi_path, role="midi"))
         if paths.ly_path is not None:
             inputs.append(file_record(paths.ly_path, role="lilypond"))
         planned_outputs = [
-            paths.expressive_midi,
-            paths.wav_path,
-            paths.mp3_path,
+            *artifact_paths,
             paths.report_path,
+            paths.failed_report_path,
         ]
         input_paths = [paths.midi_path] + ([paths.ly_path] if paths.ly_path else [])
         refuse_output_overwriting_inputs(input_paths, planned_outputs)
 
         paths.work_dir.mkdir(parents=True, exist_ok=True)
-        remove_path(paths.expressive_midi)
-        remove_path(paths.wav_path)
-        remove_path(paths.mp3_path)
-        remove_path(paths.report_path)
 
         ly = None
         if paths.ly_path is None:
@@ -132,11 +139,7 @@ def run_pipeline(
         events, duration = perform(score, Profile(seed=config.seed))
 
         temp_midi = temp_output_path(paths.expressive_midi, suffix=".mid")
-        try:
-            write_expressive_midi(events, temp_midi)
-            os.replace(temp_midi, paths.expressive_midi)
-        finally:
-            remove_path(temp_midi)
+        write_expressive_midi(events, temp_midi)
         say(
             f"Performance: {len(events)} notes, {duration:.1f} s -> "
             f"{paths.expressive_midi.name}"
@@ -146,25 +149,28 @@ def run_pipeline(
         sampler.prepare(event.midi for event in events)
         mix = render(events, sampler, duration=duration, seed=config.seed)
         temp_wav = temp_output_path(paths.wav_path, suffix=".wav")
-        try:
-            write_wav(temp_wav, mix, sampler.sr)
-            os.replace(temp_wav, paths.wav_path)
-        finally:
-            remove_path(temp_wav)
+        write_wav(temp_wav, mix, sampler.sr)
         say(f"Rendered {len(mix) / sampler.sr:.1f} s stereo audio -> {paths.wav_path.name}")
 
         temp_mp3 = temp_output_path(paths.mp3_path, suffix=".mp3")
-        try:
-            encode_mp3(
-                paths.wav_path,
-                temp_mp3,
-                config.ffmpeg_bin,
-                title=paths.title,
-            )
-            os.replace(temp_mp3, paths.mp3_path)
-        finally:
-            remove_path(temp_mp3)
+        encode_mp3(
+            temp_wav,
+            temp_mp3,
+            config.ffmpeg_bin,
+            title=paths.title,
+        )
         say(f"MP3 -> {paths.mp3_path}")
+
+        # All new artifacts are built; swap them over the previous good outputs now.
+        assert temp_midi is not None
+        replace_file(temp_midi, paths.expressive_midi)
+        temp_midi = None
+        assert temp_wav is not None
+        replace_file(temp_wav, paths.wav_path)
+        temp_wav = None
+        assert temp_mp3 is not None
+        replace_file(temp_mp3, paths.mp3_path)
+        temp_mp3 = None
 
         ffmpeg = config.ffmpeg_bin
         external_tools["ffmpeg"] = {
@@ -180,15 +186,14 @@ def run_pipeline(
         report = build_report(
             STAGE_NAME,
             inputs=inputs,
-            outputs=outputs_records(
-                [paths.mp3_path, paths.expressive_midi, paths.wav_path]
-            ),
+            outputs=outputs_records(artifact_paths),
             parameters=parameters,
             available_parameters=param_help(AVAILABLE_PARAMETERS),
             runtime_seconds=time.perf_counter() - started,
             external_tools=external_tools,
             statistics=statistics,
         )
+        remove_file_strict(paths.failed_report_path)
         write_report(paths.report_path, report)
     except BaseException as exc:
         try:
@@ -196,7 +201,7 @@ def run_pipeline(
                 report = build_report(
                     STAGE_NAME,
                     inputs=inputs,
-                    outputs=[],
+                    outputs=outputs_records(artifact_paths),
                     parameters=parameters,
                     available_parameters=param_help(AVAILABLE_PARAMETERS),
                     runtime_seconds=time.perf_counter() - started,
@@ -205,7 +210,11 @@ def run_pipeline(
                     status="failed",
                     error=str(exc),
                 )
-                write_report(paths.report_path, report)
+                write_report(paths.failed_report_path, report)
         except Exception:
             pass
         raise
+    finally:
+        for temp in (temp_midi, temp_wav, temp_mp3):
+            if temp is not None:
+                remove_path(temp)

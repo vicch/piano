@@ -66,7 +66,13 @@ def main(argv: list[str] | None = None) -> int:
         args = build_parser().parse_args(argv)
         config = Config.load(env_file=args.env_file, seed=args.seed)
         paths = resolve_target(args.target, title=args.title, select=args.select)
-        run_pipeline(paths, config, tempo=args.tempo)
+        run_pipeline(
+            paths,
+            config,
+            tempo=args.tempo,
+            select=args.select,
+            title_source="flag" if args.title else "derived",
+        )
     except (FileNotFoundError, ValueError, RuntimeError, subprocess.CalledProcessError) as exc:
         err(f"Error: {exc}")
         return 1

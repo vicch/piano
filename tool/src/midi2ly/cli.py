@@ -44,7 +44,8 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help=(
             "Run MIDI cleaning before structuring (default: auto - on when a "
-            "sibling audio2midi.report.json is present, off otherwise)"
+            "sibling audio2midi.report.json is successful and its transcribed.mid "
+            "hash matches the input; off otherwise)"
         ),
     )
     cleaning.add_argument(
@@ -114,6 +115,8 @@ def main(argv: list[str] | None = None) -> int:
             paths,
             config,
             title=title,
+            select=args.select,
+            title_source="flag" if args.title else "derived",
             clean=args.clean,
             merge_gap_ms=args.merge_gap_ms,
             min_note_ms=args.min_note_ms,

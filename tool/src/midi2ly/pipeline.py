@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-import os
+import json
 import time
 from pathlib import Path
 
@@ -10,7 +10,11 @@ from pianocore.fs import (
     file_record,
     outputs_records,
     refuse_output_overwriting_inputs,
+    remove_file_strict,
     remove_path,
+    replace_directory,
+    replace_file,
+    sha256_file,
     temp_output_path,
 )
 from pianocore.lilypond import translate_all_chunks
@@ -40,7 +44,10 @@ AVAILABLE_PARAMETERS = [
     },
     {
         "name": "--clean/--no-clean",
-        "default": "auto (on if audio2midi.report.json sits beside input; off otherwise)",
+        "default": (
+            "auto (on if sibling audio2midi.report.json is successful and its "
+            "transcribed.mid hash matches the input; off otherwise)"
+        ),
         "description": "Run MIDI cleaning before structuring.",
         "group": "cleaning",
     },
@@ -84,21 +91,42 @@ AVAILABLE_PARAMETERS = [
 
 
 def cleaning_decision(source_midi: Path, clean_flag: bool | None) -> tuple[bool, str, bool]:
-    has_report = (source_midi.parent / AUDIO2MIDI_REPORT_FILENAME).is_file()
+    report_path = source_midi.parent / AUDIO2MIDI_REPORT_FILENAME
+    has_report = report_path.is_file()
     if clean_flag is True:
         return True, "flag: --clean", has_report
     if clean_flag is False:
         return False, "flag: --no-clean", has_report
-    if has_report:
-        return (
-            True,
-            f"auto: {AUDIO2MIDI_REPORT_FILENAME} found next to input",
-            has_report,
-        )
+    if not has_report:
+        return False, "auto: no audio2midi report next to input", False
+    try:
+        payload = json.loads(report_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False, "auto: sibling report is unreadable (treated as no match)", True
+    if not isinstance(payload, dict):
+        return False, "auto: sibling report is unreadable (treated as no match)", True
+    if payload.get("status") not in {"ok", "success"}:
+        return False, "auto: sibling report is a failed run", True
+    recorded_hash = None
+    outputs = payload.get("outputs")
+    if isinstance(outputs, list):
+        for entry in outputs:
+            if not isinstance(entry, dict):
+                continue
+            entry_path = entry.get("path")
+            if isinstance(entry_path, str) and Path(entry_path).name == "transcribed.mid":
+                value = entry.get("sha256")
+                if isinstance(value, str) and value:
+                    recorded_hash = value
+                break
+    if recorded_hash is None:
+        return False, "auto: sibling report has no transcribed.mid output hash", True
+    if recorded_hash == sha256_file(source_midi):
+        return True, "auto: audio2midi report matches input hash", True
     return (
         False,
-        f"auto: no {AUDIO2MIDI_REPORT_FILENAME} next to input",
-        has_report,
+        "auto: sibling report found but input hash differs (manually edited or different file)",
+        True,
     )
 
 
@@ -122,11 +150,23 @@ def _resolve_source_midi(paths: MidiPaths) -> Path:
     return paths.source_midi
 
 
+def _artifact_paths(paths: MidiPaths) -> list[Path]:
+    return [
+        paths.output_path,
+        paths.musicxml_path,
+        paths.chunks_dir,
+        paths.lilypond_chunks_dir,
+        paths.cleaned_midi_path,
+    ]
+
+
 def run_pipeline(
     paths: MidiPaths,
     config: Config,
     *,
     title: str = "",
+    select: str | int | None = None,
+    title_source: str = "derived",
     clean: bool | None = None,
     merge_gap_ms: float = 30.0,
     min_note_ms: float = 30.0,
@@ -139,6 +179,8 @@ def run_pipeline(
     cleaning_info: dict = {}
     parameters: dict = {
         "title": song_title,
+        "title_source": title_source,
+        "select": select,
         "clean_flag": clean,
         "clean": None,
         "merge_gap_ms": merge_gap_ms,
@@ -149,6 +191,12 @@ def run_pipeline(
         "mscore_bin": config.mscore_bin,
         "env_file": str(config.env_file) if config.env_file else None,
     }
+
+    temp_cleaned: Path | None = None
+    temp_musicxml: Path | None = None
+    temp_chunks_dir: Path | None = None
+    temp_lilypond_chunks_dir: Path | None = None
+    temp_ly: Path | None = None
 
     try:
         source_midi = _resolve_source_midi(paths)
@@ -161,16 +209,11 @@ def run_pipeline(
             paths.lilypond_chunks_dir,
             paths.cleaned_midi_path,
             paths.report_path,
+            paths.failed_report_path,
         ]
         refuse_output_overwriting_inputs([source_midi], planned_outputs)
 
         paths.work_dir.mkdir(parents=True, exist_ok=True)
-        remove_path(paths.output_path)
-        remove_path(paths.musicxml_path)
-        remove_path(paths.chunks_dir)
-        remove_path(paths.lilypond_chunks_dir)
-        remove_path(paths.cleaned_midi_path)
-        remove_path(paths.report_path)
 
         clean_ran, clean_reason, auto_report = cleaning_decision(source_midi, clean)
         parameters["clean"] = clean_ran
@@ -187,14 +230,15 @@ def run_pipeline(
                 "Cleaning MIDI (piano selection, merge, short-note drop, "
                 "controller preservation)..."
             )
+            temp_cleaned = temp_output_path(paths.cleaned_midi_path, suffix=".mid")
             stats = clean_midi(
                 source_midi,
-                paths.cleaned_midi_path,
+                temp_cleaned,
                 merge_gap_ms=merge_gap_ms,
                 min_note_ms=min_note_ms,
             )
             cleaning_info["stats"] = stats
-            structure_input = paths.cleaned_midi_path
+            structure_input = temp_cleaned
             log(
                 f"  -> {paths.cleaned_midi_path} "
                 f"({stats['raw_notes']} raw notes, {stats['selected_notes']} selected, "
@@ -211,20 +255,17 @@ def run_pipeline(
             measures_2x_less=config.midi_measures_2x_less,
         )
         temp_musicxml = temp_output_path(paths.musicxml_path, suffix=".musicxml")
-        try:
-            result = midi_to_musicxml(
-                structure_input,
-                temp_musicxml,
-                mscore_bin=config.mscore_bin,
-                midi_ops_file=mscore_ops,
-            )
-            os.replace(temp_musicxml, paths.musicxml_path)
-        finally:
-            remove_path(temp_musicxml)
+        result = midi_to_musicxml(
+            structure_input,
+            temp_musicxml,
+            mscore_bin=config.mscore_bin,
+            midi_ops_file=mscore_ops,
+        )
+        temp_chunks_dir = temp_output_path(paths.chunks_dir, suffix="")
         chunks = chunk_musicxml(
             result.treble,
             result.bass,
-            paths.chunks_dir,
+            temp_chunks_dir,
             chunk_seconds=config.chunk_seconds,
         )
         log(
@@ -233,19 +274,37 @@ def run_pipeline(
         )
 
         log(f"Translating {len(chunks)} chunk(s) to LilyPond...")
+        temp_lilypond_chunks_dir = temp_output_path(paths.lilypond_chunks_dir, suffix="")
+        temp_lilypond_chunks_dir.mkdir(parents=True, exist_ok=True)
         temp_ly = temp_output_path(paths.output_path, suffix=".ly")
-        try:
-            translate_all_chunks(
-                chunks,
-                config,
-                paths.lilypond_chunks_dir,
-                temp_ly,
-                title=song_title,
-            )
-            os.replace(temp_ly, paths.output_path)
-        finally:
-            remove_path(temp_ly)
+        translate_all_chunks(
+            chunks,
+            config,
+            temp_lilypond_chunks_dir,
+            temp_ly,
+            title=song_title,
+        )
         log(f"  -> {paths.output_path}")
+
+        # All new artifacts are built; swap them over the previous good outputs now.
+        if clean_ran:
+            assert temp_cleaned is not None
+            replace_file(temp_cleaned, paths.cleaned_midi_path)
+            temp_cleaned = None
+        else:
+            remove_file_strict(paths.cleaned_midi_path)
+        assert temp_chunks_dir is not None
+        replace_directory(temp_chunks_dir, paths.chunks_dir)
+        temp_chunks_dir = None
+        assert temp_lilypond_chunks_dir is not None
+        replace_directory(temp_lilypond_chunks_dir, paths.lilypond_chunks_dir)
+        temp_lilypond_chunks_dir = None
+        assert temp_musicxml is not None
+        replace_file(temp_musicxml, paths.musicxml_path)
+        temp_musicxml = None
+        assert temp_ly is not None
+        replace_file(temp_ly, paths.output_path)
+        temp_ly = None
 
         try:
             mscore_binary = resolve_mscore_binary(config.mscore_bin)
@@ -286,6 +345,7 @@ def run_pipeline(
             external_tools=external_tools,
             statistics=statistics,
         )
+        remove_file_strict(paths.failed_report_path)
         write_report(paths.report_path, report)
         return paths
     except BaseException as exc:
@@ -294,7 +354,7 @@ def run_pipeline(
                 report = build_report(
                     STAGE_NAME,
                     inputs=inputs,
-                    outputs=[],
+                    outputs=outputs_records(_artifact_paths(paths)),
                     parameters=parameters,
                     available_parameters=param_help(AVAILABLE_PARAMETERS),
                     runtime_seconds=time.perf_counter() - started,
@@ -303,7 +363,17 @@ def run_pipeline(
                     status="failed",
                     error=str(exc),
                 )
-                write_report(paths.report_path, report)
+                write_report(paths.failed_report_path, report)
         except Exception:
             pass
         raise
+    finally:
+        for temp in (
+            temp_cleaned,
+            temp_musicxml,
+            temp_chunks_dir,
+            temp_lilypond_chunks_dir,
+            temp_ly,
+        ):
+            if temp is not None:
+                remove_path(temp)
