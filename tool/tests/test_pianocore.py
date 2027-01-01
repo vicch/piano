@@ -230,7 +230,8 @@ def test_report_includes_required_fields_and_param_help():
 def test_cli_help_groups_tuning_defaults_and_has_no_removed_options():
     from audio2midi.cli import build_parser as audio_parser
     from ly2audio.cli import build_parser as ly_parser
-    from midi2ly.cli import build_parser as midi_parser
+    from midi2xml.cli import build_parser as midi_parser
+    from xml2ly.cli import build_parser as xml_parser
 
     audio_help = audio_parser().format_help()
     assert "target options:" in audio_help
@@ -243,12 +244,28 @@ def test_cli_help_groups_tuning_defaults_and_has_no_removed_options():
     midi_help = midi_parser().format_help()
     assert "target options:" in midi_help
     assert "cleaning tuning:" in midi_help
-    assert "structuring and engraving tuning:" in midi_help
+    assert "structuring tuning:" in midi_help
     assert "environment and config:" in midi_help
     assert "default:" in midi_help
     assert "--merge-gap-ms" in midi_help and "--min-note-ms" in midi_help
-    for removed in ("--steps", "--resume"):
+    for removed in ("--steps", "--resume", "--chunk-seconds"):
         assert removed not in midi_help
+
+    xml_help = xml_parser().format_help()
+    assert "target options:" in xml_help
+    assert "chunking tuning:" in xml_help
+    assert "environment and config:" in xml_help
+    assert "default:" in xml_help
+    assert "--chunk-seconds" in xml_help
+    for removed in (
+        "--steps",
+        "--resume",
+        "--clean",
+        "--merge-gap-ms",
+        "--min-note-ms",
+        "--midi-ops",
+    ):
+        assert removed not in xml_help
 
     ly_help = ly_parser().format_help()
     assert "target options:" in ly_help

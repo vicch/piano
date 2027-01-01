@@ -1,13 +1,14 @@
 [project]
 name = "tool"
 version = "0.1.0"
-description = "Piano tooling: three atomic stages (audio2midi, midi2ly, ly2audio) over the shared pianocore library"
+description = "Piano tooling: four atomic stages (audio2midi, midi2xml, xml2ly, ly2audio) over the shared pianocore library"
 readme = "README.md"
 requires-python = ">=3.10,<3.13"
 # Shared core: MusicXML handling + deterministic MusicXML->LilyPond translation
 # engine, plus ly2audio's score interpretation, performance engine and renderer.
-# midi2ly needs no extra Python deps beyond the core: it drives the external
-# MuseScore CLI (mscore) and reuses music21 from the core. Heavy, tool-specific
+# midi2xml and xml2ly need no extra Python deps beyond the core: midi2xml
+# drives the external MuseScore CLI (mscore) and both reuse music21 from the
+# core. Heavy, tool-specific
 # deps live in the extras below and are imported lazily, so installing one
 # stage's extra never drags in the other stage's stack.
 dependencies = [
@@ -30,7 +31,8 @@ dev = [
 
 [project.scripts]
 audio2midi = "audio2midi.cli:main"
-midi2ly = "midi2ly.cli:main"
+midi2xml = "midi2xml.cli:main"
+xml2ly = "xml2ly.cli:main"
 ly2audio = "ly2audio.cli:main"
 
 [build-system]

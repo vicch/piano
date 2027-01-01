@@ -86,7 +86,7 @@ def tempo_map_for(midi: mido.MidiFile) -> TempoMap:
 
 
 def analyze_midi(midi_path: Path) -> dict:
-    """Summarize a MIDI file for stage reports (audio2midi / midi2ly)."""
+    """Summarize a MIDI file for stage reports (audio2midi / midi2xml)."""
     midi = mido.MidiFile(str(midi_path))
     meta = collect_meta(midi)
     tempo_map = TempoMap(midi.ticks_per_beat, meta["tempo_events"])

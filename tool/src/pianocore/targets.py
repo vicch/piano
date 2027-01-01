@@ -10,7 +10,8 @@ from pianocore.models import slugify_title
 
 STAGE_REPORT_FILENAMES = (
     "audio2midi.report.json",
-    "midi2ly.report.json",
+    "midi2xml.report.json",
+    "xml2ly.report.json",
     "ly2audio.report.json",
 )
 

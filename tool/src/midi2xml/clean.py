@@ -1,4 +1,4 @@
-"""MIDI cleaning in the midi2ly stage (optional, before structuring).
+"""MIDI cleaning in the midi2xml stage (optional, before structuring).
 
 MuScriptor processes audio in 5-second chunks, so sustained notes crossing a
 chunk boundary can be split or re-attacked; it also emits no velocity or pedal
@@ -430,7 +430,7 @@ def clean_midi(
         )
     else:
         pedal_note = (
-            "No pedal (CC64) events in the raw MIDI; midi2ly does not add or "
+            "No pedal (CC64) events in the raw MIDI; midi2xml does not add or "
             "infer pedal events in v1 (pedal inference is a later iteration)."
         )
 

@@ -1,4 +1,4 @@
-from midi2ly.cli import main
+from midi2xml.cli import main
 
 if __name__ == "__main__":
     raise SystemExit(main())

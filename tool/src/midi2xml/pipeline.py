@@ -12,21 +12,19 @@ from pianocore.fs import (
     refuse_output_overwriting_inputs,
     remove_file_strict,
     remove_path,
-    replace_directory,
     replace_file,
     sha256_file,
     temp_output_path,
 )
-from pianocore.lilypond import translate_all_chunks
-from pianocore.musicxml import chunk_musicxml
 from pianocore.report import build_report, param_help, write_report
-from pianocore.tools import command_version
+from pianocore.tools import command_version, format_command
 
-from midi2ly.clean import clean_midi
-from midi2ly.models import MIDI_EXTENSIONS, MidiPaths, find_input_midi_files
-from midi2ly.structure import midi_to_musicxml, resolve_midi_ops_file, resolve_mscore_binary
+from midi2xml.clean import clean_midi
+from midi2xml.models import MIDI_EXTENSIONS, Midi2XmlPaths, find_input_midi_files
+from midi2xml.structure import midi_to_musicxml, resolve_midi_ops_file, resolve_mscore_binary
 
-STAGE_NAME = "midi2ly"
+STAGE_NAME = "midi2xml"
+SOURCE_TYPE = "midi-structured"
 AUDIO2MIDI_REPORT_FILENAME = "audio2midi.report.json"
 
 AVAILABLE_PARAMETERS = [
@@ -62,12 +60,6 @@ AVAILABLE_PARAMETERS = [
         "default": 30.0,
         "description": "Drop notes shorter than this after cleaning.",
         "group": "cleaning",
-    },
-    {
-        "name": "--chunk-seconds",
-        "default": 20.0,
-        "description": "Target duration in seconds per MusicXML chunk.",
-        "group": "structuring",
     },
     {
         "name": "--midi-measures-2x-less",
@@ -130,7 +122,7 @@ def cleaning_decision(source_midi: Path, clean_flag: bool | None) -> tuple[bool,
     )
 
 
-def _resolve_source_midi(paths: MidiPaths) -> Path:
+def _resolve_source_midi(paths: Midi2XmlPaths) -> Path:
     source_midi = paths.source_midi
     if source_midi is not None and source_midi.exists():
         return source_midi
@@ -150,18 +142,15 @@ def _resolve_source_midi(paths: MidiPaths) -> Path:
     return paths.source_midi
 
 
-def _artifact_paths(paths: MidiPaths) -> list[Path]:
+def _artifact_paths(paths: Midi2XmlPaths) -> list[Path]:
     return [
-        paths.output_path,
         paths.musicxml_path,
-        paths.chunks_dir,
-        paths.lilypond_chunks_dir,
         paths.cleaned_midi_path,
     ]
 
 
 def run_pipeline(
-    paths: MidiPaths,
+    paths: Midi2XmlPaths,
     config: Config,
     *,
     title: str = "",
@@ -170,8 +159,8 @@ def run_pipeline(
     clean: bool | None = None,
     merge_gap_ms: float = 30.0,
     min_note_ms: float = 30.0,
-) -> MidiPaths:
-    """Run the midi2ly stage: MIDI -> (clean) -> MuseScore -> chunks -> LilyPond."""
+) -> Midi2XmlPaths:
+    """Run the midi2xml stage: MIDI -> (clean) -> MuseScore -> structured MusicXML."""
     started = time.perf_counter()
     song_title = title or paths.work_dir.name
     inputs: list[dict] = []
@@ -185,7 +174,6 @@ def run_pipeline(
         "clean": None,
         "merge_gap_ms": merge_gap_ms,
         "min_note_ms": min_note_ms,
-        "chunk_seconds": config.chunk_seconds,
         "midi_measures_2x_less": config.midi_measures_2x_less,
         "midi_ops_file": str(config.midi_ops_file) if config.midi_ops_file else None,
         "mscore_bin": config.mscore_bin,
@@ -194,19 +182,13 @@ def run_pipeline(
 
     temp_cleaned: Path | None = None
     temp_musicxml: Path | None = None
-    temp_chunks_dir: Path | None = None
-    temp_lilypond_chunks_dir: Path | None = None
-    temp_ly: Path | None = None
 
     try:
         source_midi = _resolve_source_midi(paths)
         inputs.append(file_record(source_midi, role="midi"))
 
         planned_outputs = [
-            paths.output_path,
             paths.musicxml_path,
-            paths.chunks_dir,
-            paths.lilypond_chunks_dir,
             paths.cleaned_midi_path,
             paths.report_path,
             paths.failed_report_path,
@@ -261,30 +243,9 @@ def run_pipeline(
             mscore_bin=config.mscore_bin,
             midi_ops_file=mscore_ops,
         )
-        temp_chunks_dir = temp_output_path(paths.chunks_dir, suffix="")
-        chunks = chunk_musicxml(
-            result.treble,
-            result.bass,
-            temp_chunks_dir,
-            chunk_seconds=config.chunk_seconds,
-        )
         log(
-            f"  -> {paths.musicxml_path} "
-            f"({result.measure_count} measures, {len(chunks)} chunk(s))"
+            f"  -> {paths.musicxml_path} ({result.measure_count} measures)"
         )
-
-        log(f"Translating {len(chunks)} chunk(s) to LilyPond...")
-        temp_lilypond_chunks_dir = temp_output_path(paths.lilypond_chunks_dir, suffix="")
-        temp_lilypond_chunks_dir.mkdir(parents=True, exist_ok=True)
-        temp_ly = temp_output_path(paths.output_path, suffix=".ly")
-        translate_all_chunks(
-            chunks,
-            config,
-            temp_lilypond_chunks_dir,
-            temp_ly,
-            title=song_title,
-        )
-        log(f"  -> {paths.output_path}")
 
         # All new artifacts are built; swap them over the previous good outputs now.
         if clean_ran:
@@ -293,18 +254,9 @@ def run_pipeline(
             temp_cleaned = None
         else:
             remove_file_strict(paths.cleaned_midi_path)
-        assert temp_chunks_dir is not None
-        replace_directory(temp_chunks_dir, paths.chunks_dir)
-        temp_chunks_dir = None
-        assert temp_lilypond_chunks_dir is not None
-        replace_directory(temp_lilypond_chunks_dir, paths.lilypond_chunks_dir)
-        temp_lilypond_chunks_dir = None
         assert temp_musicxml is not None
         replace_file(temp_musicxml, paths.musicxml_path)
         temp_musicxml = None
-        assert temp_ly is not None
-        replace_file(temp_ly, paths.output_path)
-        temp_ly = None
 
         try:
             mscore_binary = resolve_mscore_binary(config.mscore_bin)
@@ -318,13 +270,12 @@ def run_pipeline(
                 "binary": config.mscore_bin,
                 "version": None,
             }
+        external_tools["musescore"]["command"] = list(result.command)
+        external_tools["musescore"]["command_line"] = (
+            format_command(result.command) if result.command else None
+        )
 
-        output_paths: list[Path] = [
-            paths.output_path,
-            paths.musicxml_path,
-            paths.chunks_dir,
-            paths.lilypond_chunks_dir,
-        ]
+        output_paths: list[Path] = [paths.musicxml_path]
         if clean_ran:
             output_paths.append(paths.cleaned_midi_path)
         outputs = outputs_records(output_paths)
@@ -332,8 +283,7 @@ def run_pipeline(
         statistics = {
             "cleaning": cleaning_info,
             "measures": result.measure_count,
-            "chunks": len(chunks),
-            "output_lilypond": str(paths.output_path.resolve()),
+            "output_musicxml": str(paths.musicxml_path.resolve()),
         }
         report = build_report(
             STAGE_NAME,
@@ -344,6 +294,7 @@ def run_pipeline(
             runtime_seconds=time.perf_counter() - started,
             external_tools=external_tools,
             statistics=statistics,
+            source_type=SOURCE_TYPE,
         )
         remove_file_strict(paths.failed_report_path)
         write_report(paths.report_path, report)
@@ -362,6 +313,7 @@ def run_pipeline(
                     statistics={"cleaning": cleaning_info},
                     status="failed",
                     error=str(exc),
+                    source_type=SOURCE_TYPE,
                 )
                 write_report(paths.failed_report_path, report)
         except Exception:
@@ -371,9 +323,6 @@ def run_pipeline(
         for temp in (
             temp_cleaned,
             temp_musicxml,
-            temp_chunks_dir,
-            temp_lilypond_chunks_dir,
-            temp_ly,
         ):
             if temp is not None:
                 remove_path(temp)

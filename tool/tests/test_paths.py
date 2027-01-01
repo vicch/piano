@@ -1,7 +1,8 @@
 from pathlib import Path
 import pytest
 
-from midi2ly.models import MidiPaths
+from midi2xml.models import Midi2XmlPaths as MidiPaths
+from xml2ly.models import Xml2LyPaths
 from pianocore.models import find_midi_files, natural_sort_key, slugify_title
 
 
@@ -60,8 +61,6 @@ def test_midi_paths_from_target_dir_name(tmp_path, monkeypatch):
     assert paths.work_dir == target_dir.resolve() / "song"
     assert paths.source_midi == (target_dir / "song.mid").resolve()
     assert paths.musicxml_path == paths.work_dir / "structured.musicxml"
-    assert paths.chunks_dir == paths.work_dir / "chunks"
-    assert paths.output_path == paths.work_dir / "song.ly"
 
 
 def test_midi_paths_from_existing_custom_dir(tmp_path):
@@ -74,7 +73,7 @@ def test_midi_paths_from_existing_custom_dir(tmp_path):
     assert paths.piece_dir == custom_dir.resolve()
     assert paths.work_dir == custom_dir.resolve() / "score"
     assert paths.source_midi == (custom_dir / "score.midi").resolve()
-    assert paths.output_path == paths.work_dir / "score.ly"
+    assert paths.musicxml_path == paths.work_dir / "structured.musicxml"
 
 
 def test_midi_paths_with_title_override(tmp_path):
@@ -84,7 +83,7 @@ def test_midi_paths_with_title_override(tmp_path):
     paths, title = MidiPaths.from_target(d, title="Custom Title")
     assert title == "Custom Title"
     assert paths.work_dir == d.resolve() / "song"
-    assert paths.output_path == paths.work_dir / "Custom Title.ly"
+    assert paths.musicxml_path == paths.work_dir / "structured.musicxml"
 
 
 def test_midi_paths_from_external_file(tmp_path, monkeypatch):
@@ -98,7 +97,7 @@ def test_midi_paths_from_external_file(tmp_path, monkeypatch):
     work_dir = (tmp_path / "downloads" / "My Song").resolve()
     assert paths.work_dir == work_dir
     assert paths.source_midi == midi_file.resolve()
-    assert paths.output_path == work_dir / "My Song.ly"
+    assert paths.musicxml_path == work_dir / "structured.musicxml"
 
 
 def test_midi_paths_from_file_in_piece_dir(tmp_path, monkeypatch):
@@ -136,7 +135,7 @@ def test_midi_paths_with_opaque_target_name(tmp_path):
     paths, title = MidiPaths.from_target(d)
     assert title == "Für Elise (EveryonePiano 47)"
     assert paths.work_dir == d.resolve() / "Für Elise (EveryonePiano 47)"
-    assert paths.output_path == paths.work_dir / "Für Elise (EveryonePiano 47).ly"
+    assert paths.musicxml_path == paths.work_dir / "structured.musicxml"
 
 
 def test_midi_paths_use_midi_stem_not_directory_name(tmp_path):
@@ -145,7 +144,7 @@ def test_midi_paths_use_midi_stem_not_directory_name(tmp_path):
     (d / "song.mid").write_text("")
     paths, title = MidiPaths.from_target(d)
     assert title == "song"
-    assert paths.output_path == d.resolve() / "song" / "song.ly"
+    assert paths.musicxml_path == d.resolve() / "song" / "structured.musicxml"
 
 
 def test_mixed_audio_and_midi_directory_is_unambiguous_per_stage(tmp_path, monkeypatch):
@@ -157,6 +156,7 @@ def test_mixed_audio_and_midi_directory_is_unambiguous_per_stage(tmp_path, monke
     piece.mkdir(parents=True)
     (piece / "song.mp3").write_bytes(b"audio")
     (piece / "song.mid").write_bytes(b"midi")
+    (piece / "song.musicxml").write_text("", encoding="utf-8")
     (piece / "song.ly").write_text("", encoding="utf-8")
 
     audio_paths, audio_title = AudioPaths.from_target("Mixed")
@@ -168,6 +168,11 @@ def test_mixed_audio_and_midi_directory_is_unambiguous_per_stage(tmp_path, monke
     assert title == "song"
     assert paths.source_midi == (piece / "song.mid").resolve()
     assert paths.work_dir == (piece / "song").resolve()
+
+    xml_paths, xml_title = Xml2LyPaths.from_target("Mixed")
+    assert xml_title == "song"
+    assert xml_paths.source_musicxml == (piece / "song.musicxml").resolve()
+    assert xml_paths.work_dir == (piece / "song").resolve()
 
     ly_paths = resolve_ly("Mixed")
     assert ly_paths.midi_path == (piece / "song.mid").resolve()
@@ -189,6 +194,8 @@ def test_explicit_file_in_target_dir_reuses_target_dir_for_all_stages(tmp_path, 
     midi.write_bytes(b"midi")
     ly = target / "transcribed.ly"
     ly.write_text("", encoding="utf-8")
+    musicxml = target / "structured.musicxml"
+    musicxml.write_text("<score-partwise/>", encoding="utf-8")
 
     audio_paths, audio_title = AudioPaths.from_target(audio)
     assert audio_title == "白桦林 (YouTube -x)"
@@ -206,7 +213,18 @@ def test_explicit_file_in_target_dir_reuses_target_dir_for_all_stages(tmp_path, 
     custom_paths, custom_title = MidiPaths.from_target(midi, title="Custom")
     assert custom_title == "Custom"
     assert custom_paths.work_dir == target.resolve()
-    assert custom_paths.output_path == target.resolve() / "Custom.ly"
+
+    xml_paths, xml_title = Xml2LyPaths.from_target(musicxml)
+    assert xml_title == "白桦林 (YouTube -x)"
+    assert xml_paths.work_dir == target.resolve()
+    assert xml_paths.piece_dir == piece.resolve()
+    assert xml_paths.source_musicxml == musicxml.resolve()
+    assert xml_paths.output_path == target.resolve() / "白桦林 (YouTube -x).ly"
+
+    xml_custom, xml_custom_title = Xml2LyPaths.from_target(musicxml, title="Custom")
+    assert xml_custom_title == "Custom"
+    assert xml_custom.work_dir == target.resolve()
+    assert xml_custom.output_path == target.resolve() / "Custom.ly"
 
     ly_paths = resolve_ly(midi)
     assert ly_paths.work_dir == target.resolve()

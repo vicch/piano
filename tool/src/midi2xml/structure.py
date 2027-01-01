@@ -4,9 +4,9 @@ MuseScore's MIDI importer does what music21 cannot for piano transcriptions:
 real tempo/time-signature inference, hand assignment across two staves,
 polyphonic voice splitting, beat-aligned beaming, and tuplet detection.
 
-We invoke the `mscore` binary as a subprocess and let it write MusicXML,
-which we then chunk with music21 (which trivially reads MuseScore's output
-back in as two parts).
+We invoke the `mscore` binary as a subprocess and let it write MusicXML
+(`structured.musicxml`), which is also parsed with music21 to report measure
+counts and hand parts.
 """
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ import os
 import shutil
 import subprocess
 import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from music21 import converter, stream
@@ -25,7 +25,7 @@ DEFAULT_MSCORE_PATHS = (
     "/Applications/MuseScore 3.app/Contents/MacOS/mscore",
 )
 
-_MIDI_OPS_DIR = Path(tempfile.gettempdir()) / "midi2ly"
+_MIDI_OPS_DIR = Path(tempfile.gettempdir()) / "midi2xml"
 
 _WINDOWS_MSCORE_EXES = (
     ("MuseScore 4", "bin", "MuseScore4.exe"),
@@ -94,6 +94,7 @@ class StructureResult:
     measure_count: int
     treble: stream.Part
     bass: stream.Part
+    command: list[str] = field(default_factory=list)
 
 
 def resolve_midi_ops_file(
@@ -153,8 +154,9 @@ def midi_to_musicxml(
     binary = resolve_mscore_binary(mscore_bin)
     musicxml_path.parent.mkdir(parents=True, exist_ok=True)
 
+    command = _mscore_command(binary, musicxml_path, midi_path, midi_ops_file)
     proc = subprocess.run(
-        _mscore_command(binary, musicxml_path, midi_path, midi_ops_file),
+        command,
         capture_output=True,
         text=True,
         timeout=timeout,
@@ -187,4 +189,5 @@ def midi_to_musicxml(
         measure_count=measure_count,
         treble=treble,
         bass=bass,
+        command=command,
     )

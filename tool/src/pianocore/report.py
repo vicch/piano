@@ -24,6 +24,7 @@ def build_report(
     status: str = "ok",
     error: str | None = None,
     notes: list[str] | None = None,
+    source_type: str | None = None,
 ) -> dict[str, Any]:
     report: dict[str, Any] = {
         "stage": stage,
@@ -37,6 +38,8 @@ def build_report(
         "external_tools": external_tools or {},
         "statistics": statistics or {},
     }
+    if source_type is not None:
+        report["source_type"] = source_type
     if error is not None:
         report["error"] = error
     if notes:

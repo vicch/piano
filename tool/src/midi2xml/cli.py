@@ -1,23 +1,21 @@
 from __future__ import annotations
 
 import argparse
-import sys
 from pathlib import Path
 
 from pianocore.config import Config
 from pianocore.console import err
 
-from midi2ly.models import MidiPaths
-from midi2ly.pipeline import run_pipeline
+from midi2xml.models import Midi2XmlPaths
+from midi2xml.pipeline import run_pipeline
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="midi2ly",
+        prog="midi2xml",
         description=(
-            "midi2ly stage: convert a MIDI piano file to LilyPond via optional "
-            "MIDI cleaning, MuseScore structuring, MusicXML chunking and "
-            "deterministic LilyPond translation."
+            "midi2xml stage: convert a MIDI piano file to structured MusicXML "
+            "via optional MIDI cleaning and MuseScore structuring."
         ),
     )
     target = parser.add_argument_group("target options")
@@ -61,13 +59,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Drop notes shorter than this after cleaning (default: 30 ms)",
     )
 
-    structuring = parser.add_argument_group("structuring and engraving tuning")
-    structuring.add_argument(
-        "--chunk-seconds",
-        type=float,
-        default=20.0,
-        help="Target seconds per MusicXML chunk (default: 20)",
-    )
+    structuring = parser.add_argument_group("structuring tuning")
     structuring.add_argument(
         "--midi-ops",
         type=Path,
@@ -104,11 +96,10 @@ def main(argv: list[str] | None = None) -> int:
     try:
         config = Config.load(
             env_file=args.env_file,
-            chunk_seconds=args.chunk_seconds,
             midi_ops_file=args.midi_ops,
             midi_measures_2x_less=args.midi_measures_2x_less,
         )
-        paths, title = MidiPaths.from_target(
+        paths, title = Midi2XmlPaths.from_target(
             args.target, title=args.title, select=args.select
         )
         run_pipeline(

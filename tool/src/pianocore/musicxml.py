@@ -189,7 +189,7 @@ def split_grand_staff_xml(xml_text: str) -> str | None:
 def load_grand_staff(musicxml_path: Path) -> tuple[stream.Part, stream.Part, int]:
     """Parse a MusicXML file into (treble, bass, measure_count).
 
-    Source-agnostic: works for MuseScore output (midi2ly) and other MusicXML
+    Source-agnostic: works for MuseScore output (midi2xml) and other MusicXML
     sources. A piano grand staff that music21 already splits into two Parts is
     used as-is; a single multi-staff part is first fanned out
     by staff via ``split_grand_staff_xml``. Falls back to duplicating the sole
@@ -279,7 +279,7 @@ def chunk_musicxml(
     """Split treble/bass parts into per-chunk MusicXML files.
 
     ``make_notation`` controls music21's re-notation on export. Keep it True for
-    MIDI-derived parts (midi2ly) that need rest/tie/beam derivation. Set it
+    MIDI-derived parts (midi2xml -> xml2ly) that need rest/tie/beam derivation. Set it
     False for already-segmented MusicXML sources: those measures are already
     segmented, and re-deriving ties can trip music21 on irregular measures.
     """
