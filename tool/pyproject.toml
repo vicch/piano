@@ -1,7 +1,7 @@
 [project]
 name = "tool"
 version = "0.1.0"
-description = "Piano tooling: five atomic stages (audio2midi, midi2xml, xml2ly, sheet2xml, ly2audio) over the shared pianocore library"
+description = "Piano tooling: five atomic stages (audio2midi, midi2xml, sheet2xml, xml2ly, ly2audio), linear wrappers (sheet2ly, audio2ly), and the shared pianocore library"
 readme = "README.md"
 requires-python = ">=3.10,<3.13"
 # Shared core: MusicXML handling + deterministic MusicXML->LilyPond translation
@@ -25,19 +25,24 @@ dependencies = [
 audio = [
     "yt-dlp>=2024.1.1",
 ]
-# sheet2xml: PDF page rasterization for the sheet-image route. homr itself
-# stays external (run via uvx) and is never a Python dependency here. Imported
-# lazily so image-only runs and other stages do not need these installed.
+# sheet2xml: PDF page rasterization and optional --prep scan cleanup
+# (deskew/illumination/isolated-noise). homr itself stays external (run via
+# uvx) and is never a Python dependency here. Imported lazily so image-only
+# runs, --prep off, and other stages do not need these installed.
 sheet = [
     "pypdfium2>=4,<6",
     "pillow>=10,<14",
+    "opencv-python>=4.8",
+    "numpy>=1.24",
 ]
 dev = [
     "pytest>=8.0.0",
-    # sheet2xml's PDF rasterization tests need the sheet extra's stack; keep
-    # versions in sync with the `sheet` extra above.
+    # sheet2xml's PDF rasterization and --prep tests need the sheet extra's
+    # stack; keep versions in sync with the `sheet` extra above.
     "pypdfium2>=4,<6",
     "pillow>=10,<14",
+    "opencv-python>=4.8",
+    "numpy>=1.24",
 ]
 
 [project.scripts]
@@ -46,6 +51,8 @@ midi2xml = "midi2xml.cli:main"
 xml2ly = "xml2ly.cli:main"
 sheet2xml = "sheet2xml.cli:main"
 ly2audio = "ly2audio.cli:main"
+sheet2ly = "sheet2ly.cli:main"
+audio2ly = "audio2ly.cli:main"
 
 [build-system]
 requires = ["setuptools>=61"]

@@ -156,6 +156,10 @@ class Sheet2XmlPaths:
     def musicxml_path(self) -> Path:
         return self.work_dir / "recognized.musicxml"
 
+    @property
+    def midi_path(self) -> Path:
+        return self.work_dir / "recognized.mid"
+
     def page_musicxml_path(self, index: int) -> Path:
         return self.work_dir / f"recognized_{index:03d}.musicxml"
 
@@ -163,6 +167,14 @@ class Sheet2XmlPaths:
         if page_count is None:
             page_count = len(self.source_files)
         return [self.page_musicxml_path(i) for i in range(1, page_count + 1)]
+
+    def prepped_page_path(self, index: int) -> Path:
+        return self.work_dir / f"prepped_{index:03d}.png"
+
+    def prepped_page_paths(self, page_count: int | None = None) -> list[Path]:
+        if page_count is None:
+            page_count = len(self.source_files)
+        return [self.prepped_page_path(i) for i in range(1, page_count + 1)]
 
     @property
     def report_path(self) -> Path:

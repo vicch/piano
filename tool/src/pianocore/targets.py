@@ -13,7 +13,9 @@ STAGE_REPORT_FILENAMES = (
     "midi2ly.report.json",
     "midi2xml.report.json",
     "sheet2xml.report.json",
+    "sheet2ly.report.json",
     "xml2ly.report.json",
+    "audio2ly.report.json",
     "ly2audio.report.json",
 )
 

@@ -29,5 +29,5 @@ fi
 echo ""
 echo "Setup complete."
 echo "  1. Put input files in sheet/<Piece>/ (e.g. sheet/My Song/My Song.mid)"
-echo "  2. Run a stage, e.g.: uv run audio2midi \"My Song\", uv run midi2xml \"My Song\", uv run sheet2xml \"My Song\", uv run xml2ly \"My Song\", or uv run ly2audio \"My Song\""
+echo "  2. Run a stage or wrapper, e.g.: uv run sheet2ly \"My Song\", uv run audio2ly \"My Song\", uv run audio2midi \"My Song\", uv run midi2xml \"My Song\", uv run sheet2xml \"My Song\", uv run xml2ly \"My Song\", or uv run ly2audio \"My Song\""
 

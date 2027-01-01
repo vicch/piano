@@ -102,6 +102,7 @@ class MusicXMLValidator:
         divisions = 1
         beats = 4
         beat_type = 4
+        timings: list[tuple[str, float, float, int, int]] = []
         for measure_index, measure in enumerate(part.findall("measure"), start=1):
             measure_number = measure.get("number") or str(measure_index)
             attributes = measure.find("attributes")
@@ -124,26 +125,42 @@ class MusicXMLValidator:
                     except ValueError:
                         pass
 
-            self._validate_measure_timing(
-                measure, measure_number, page_number, staff_index, divisions, beats, beat_type, warnings
-            )
+            total, expected = self._measure_timing(measure, divisions, beats, beat_type)
+            timings.append((measure_number, total, expected, beats, beat_type))
             self._validate_notes(
                 measure, measure_number, page_number, staff_index, warnings
             )
 
-    def _validate_measure_timing(
+        suppressed: set[int] = set()
+        if len(timings) >= 2:
+            first, last = timings[0], timings[-1]
+            first_total, first_expected = first[1], first[2]
+            last_total, last_expected = last[1], last[2]
+            if (
+                first_expected > 0
+                and last_expected == first_expected
+                and 0 < first_total < first_expected - 1e-6
+                and 0 < last_total < last_expected - 1e-6
+                and abs(first_total + last_total - first_expected) <= 1e-6
+            ):
+                suppressed = {0, len(timings) - 1}
+
+        for idx, (measure_number, total, expected, beats, beat_type) in enumerate(timings):
+            if expected > 0 and abs(total - expected) > 1e-6 and idx not in suppressed:
+                warnings.append(
+                    f"beat-sum: page {page_number}, measure {measure_number}, staff {staff_index}: "
+                    f"{total:g}/{expected:g} divisions (time {beats}/{beat_type})"
+                )
+
+    def _measure_timing(
         self,
         measure: ET.Element,
-        measure_number: str,
-        page_number: int,
-        staff_index: int,
         divisions: int,
         beats: int,
         beat_type: int,
-        warnings: list[str],
-    ) -> None:
+    ) -> tuple[float, float]:
         if beat_type <= 0:
-            return
+            return 0.0, 0.0
         expected = beats * 4.0 / beat_type * divisions
         total = 0.0
         for child in measure:
@@ -172,11 +189,7 @@ class MusicXMLValidator:
                         total += float(duration_text.strip())
                     except ValueError:
                         pass
-        if expected > 0 and abs(total - expected) > 1e-6:
-            warnings.append(
-                f"beat-sum: page {page_number}, measure {measure_number}, staff {staff_index}: "
-                f"{total:g}/{expected:g} divisions (time {beats}/{beat_type})"
-            )
+        return total, expected
 
     def _validate_notes(
         self,

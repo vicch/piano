@@ -14,16 +14,18 @@ from sheet2xml.raster import render_pdf_page
 
 # homr 1.0.0, verified on Windows on 2027-01-01:
 # - The base `homr` package omits onnxruntime; `homr[cpu]` installs the CPU
-#   ONNX Runtime used by the verified run.
+#   ONNX Runtime used by the verified run, pinned to the verified version.
 # - homr requires Python >=3.11,<3.16 and this project allows 3.10; pinning
 #   --python 3.12 keeps uvx on the verified interpreter.
 # - --no-config and --default-index force public PyPI and ignore user-level uv
 #   config, which may point at a private registry.
+# - homr is pinned to the verified version for reproducibility.
 # Only those demonstrably needed options are pinned.
 HOMR_VERIFIED_VERSION = "1.0.0"
 HOMR_VERIFIED_DATE = "2027-01-01"
 HOMR_PYTHON_VERSION = "3.12"
 HOMR_PYPI_INDEX = "https://pypi.org/simple"
+HOMR_PACKAGE = f"homr[cpu]=={HOMR_VERIFIED_VERSION}"
 
 _XML_GLOBS = ("*.musicxml", "*.xml", "*.mxl")
 
@@ -56,7 +58,7 @@ def _uvx_base() -> list[str]:
         "--python",
         HOMR_PYTHON_VERSION,
         "--from",
-        "homr[cpu]",
+        HOMR_PACKAGE,
     ]
 
 
@@ -137,6 +139,7 @@ def recognize_page(
     page_label: str = "1",
     dpi: float = 300.0,
     timeout: float = 1800.0,
+    prepared_image: Path | None = None,
 ) -> PageRunResult:
     """Run homr on one page image and write its MusicXML to ``out_musicxml``.
 
@@ -155,7 +158,14 @@ def recognize_page(
 
     with tempfile.TemporaryDirectory(prefix="sheet2xml-") as temp_dir_str:
         temp_dir = Path(temp_dir_str)
-        page_image = _prepare_page_image(source_path, page_number, temp_dir, dpi)
+        if prepared_image is not None:
+            prepared = Path(prepared_image).resolve()
+            if not prepared.exists():
+                raise FileNotFoundError(f"Prepared page image not found: {prepared}")
+            page_image = temp_dir / "image.png"
+            shutil.copy2(prepared, page_image)
+        else:
+            page_image = _prepare_page_image(source_path, page_number, temp_dir, dpi)
         image_sha256 = sha256_file(page_image)
         before = _existing_xml(temp_dir)
         argv = [*base_command, page_image.name]

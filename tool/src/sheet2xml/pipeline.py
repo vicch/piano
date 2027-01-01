@@ -24,19 +24,18 @@ from pianocore.report import build_report, param_help, write_report
 from pianocore.tools import format_command
 
 from sheet2xml.models import (
-    IMAGE_EXTENSIONS,
     SHEET_EXTENSIONS,
     Sheet2XmlPaths,
     sheet_candidates,
 )
+from sheet2xml.midi import derive_midi_from_musicxml
 from sheet2xml.omr import (
     HOMR_VERIFIED_DATE,
     HOMR_VERIFIED_VERSION,
-    OMRError,
     homr_version,
     recognize_page,
 )
-from sheet2xml.raster import pdf_page_count
+from sheet2xml.raster import pdf_page_count, render_pdf_page
 from sheet2xml.validate import MusicXMLValidator, page_xml_counts
 
 STAGE_NAME = "sheet2xml"
@@ -62,10 +61,28 @@ AVAILABLE_PARAMETERS = [
         "group": "rasterization",
     },
     {
+        "name": "--prep",
+        "default": False,
+        "description": "Run light scan prep (deskew, illumination flatten, isolated-noise removal; needs the sheet extra).",
+        "group": "prep",
+    },
+    {
+        "name": "--max-skew",
+        "default": 3.0,
+        "description": "Trust deskew estimates up to this many degrees (only with --prep).",
+        "group": "prep",
+    },
+    {
         "name": "--timeout",
         "default": 1800.0,
         "description": "Per-page OMR timeout in seconds.",
         "group": "omr",
+    },
+    {
+        "name": "--midi",
+        "default": False,
+        "description": "Derive a plain quantized two-track recognized.mid (RH/LH) from merged recognized.musicxml.",
+        "group": "derived",
     },
     {
         "name": "--env-file",
@@ -121,7 +138,12 @@ def _existing_page_paths(paths: Sheet2XmlPaths) -> list[Path]:
 
 
 def _failed_artifact_paths(paths: Sheet2XmlPaths) -> list[Path]:
-    return [*_existing_page_paths(paths), paths.musicxml_path]
+    return [
+        *_existing_page_paths(paths),
+        paths.musicxml_path,
+        paths.midi_path,
+        *sorted(paths.work_dir.glob("prepped_*.png")),
+    ]
 
 
 def _merge_pages(
@@ -171,8 +193,11 @@ def run_pipeline(
     title_source: str = "derived",
     dpi: float = 300.0,
     timeout: float = 1800.0,
+    prep: bool = False,
+    max_skew: float = 3.0,
+    derive_midi: bool = False,
 ) -> Sheet2XmlPaths:
-    """Run the sheet2xml stage: PDF/images -> homr OMR -> MusicXML."""
+    """Run the sheet2xml stage: PDF/images -> (prep) -> homr OMR -> MusicXML."""
     started = time.perf_counter()
     song_title = title or paths.work_dir.name
     inputs: list[dict] = []
@@ -186,14 +211,22 @@ def run_pipeline(
         "select": select,
         "dpi": dpi,
         "timeout": timeout,
+        "prep": prep,
+        "max_skew": max_skew,
+        "midi": derive_midi,
         "env_file": str(config.env_file) if config.env_file else None,
         "omr_backend": "homr",
     }
 
     temp_page_paths: list[Path | None] = []
+    temp_prepped_paths: list[Path | None] = []
     temp_merged: Path | None = None
+    temp_midi: Path | None = None
+    derived_midi_info: dict | None = None
 
     try:
+        if max_skew <= 0:
+            raise ValueError("--max-skew must be positive")
         source_files = _resolve_source_files(paths)
         for source in source_files:
             role = "pdf" if source.suffix.lower() == ".pdf" else "image"
@@ -202,9 +235,12 @@ def run_pipeline(
         page_sources = _page_sources(paths)
         page_count = len(page_sources)
         page_paths = paths.page_musicxml_paths(page_count)
+        prepped_paths = paths.prepped_page_paths(page_count) if prep else []
         planned_outputs = [
             *page_paths,
             paths.musicxml_path,
+            paths.midi_path,
+            *prepped_paths,
             paths.report_path,
             paths.failed_report_path,
         ]
@@ -214,8 +250,20 @@ def run_pipeline(
         temp_page_paths = [
             temp_output_path(page_path, suffix=".musicxml") for page_path in page_paths
         ]
+        if prep:
+            temp_prepped_paths = [
+                temp_output_path(prepped_path, suffix=".png")
+                for prepped_path in prepped_paths
+            ]
 
-        log(f"Recognizing {page_count} page(s) with homr...")
+        prep_mod = None
+        if prep:
+            from sheet2xml import prep as prep_mod
+
+        log(
+            f"Recognizing {page_count} page(s) with homr"
+            + (" (prep enabled)..." if prep else "...")
+        )
         validator = MusicXMLValidator()
         for index, ((source, page_number), page_path, temp_path) in enumerate(
             zip(page_sources, page_paths, temp_page_paths), start=1
@@ -223,6 +271,32 @@ def run_pipeline(
             label = f"{index}/{page_count}" if page_count > 1 else "1"
             log(f"  Page {label}: {_page_label(source, page_number)}...")
             assert temp_path is not None
+            prep_info = None
+            prepared_image = None
+            if prep:
+                assert prep_mod is not None
+                raw_temp: Path | None = None
+                try:
+                    if source.suffix.lower() == ".pdf":
+                        raw_temp = temp_output_path(page_path, suffix=".raw.png")
+                        render_pdf_page(
+                            source, page_number, raw_temp, dpi=dpi
+                        )
+                        raw_input = raw_temp
+                    else:
+                        raw_input = source
+                    temp_prepped = temp_prepped_paths[index - 1]
+                    assert temp_prepped is not None
+                    prep_info = prep_mod.preprocess_page(
+                        raw_input, temp_prepped, max_skew=max_skew
+                    )
+                    prep_info["prepped_path"] = str(prepped_paths[index - 1].resolve())
+                    prep_info["prepped_sha256"] = sha256_file(temp_prepped)
+                    prep_info["prepped_size"] = temp_prepped.stat().st_size
+                    prepared_image = temp_prepped
+                finally:
+                    if raw_temp is not None:
+                        remove_path(raw_temp)
             run = recognize_page(
                 source,
                 temp_path,
@@ -230,6 +304,7 @@ def run_pipeline(
                 page_label=label,
                 dpi=dpi,
                 timeout=timeout,
+                prepared_image=prepared_image,
             )
             counts = page_xml_counts(temp_path)
             warnings.extend(validator.validate_page(temp_path, index))
@@ -246,6 +321,7 @@ def run_pipeline(
                     "measures": counts["measures"],
                     "note_count": counts["note_count"],
                     "rest_count": counts["rest_count"],
+                    "prep": prep_info,
                     "argv": list(run.argv),
                     "command_line": format_command(run.argv),
                 }
@@ -274,6 +350,24 @@ def run_pipeline(
             f"{merged_measure_count} measures, {merged_notes} notes)"
         )
 
+        derived_midi_info = {"requested": bool(derive_midi), "produced": False}
+        if derive_midi:
+            log("Deriving plain quantized two-track MIDI (recognized.mid)...")
+            temp_midi = temp_output_path(paths.midi_path, suffix=".mid")
+            derived_midi_info = derive_midi_from_musicxml(temp_merged, temp_midi)
+            derived_midi_info["requested"] = True
+            derived_midi_info["produced"] = True
+            derived_midi_info["source_musicxml"] = str(paths.musicxml_path.resolve())
+            derived_midi_info["source_musicxml_sha256"] = sha256_file(temp_merged)
+            derived_midi_info["output_path"] = str(paths.midi_path.resolve())
+            derived_midi_info["output_sha256"] = sha256_file(temp_midi)
+            derived_midi_info["output_size"] = temp_midi.stat().st_size
+            log(
+                f"  -> {paths.midi_path} (RH {derived_midi_info['rh_notes']} notes, "
+                f"LH {derived_midi_info['lh_notes']} notes, "
+                f"{derived_midi_info['ties_merged']} tie merge(s))"
+            )
+
         omr_version = homr_version()
         first_argv = page_details[0]["argv"] if page_details else []
         external_tools["homr"] = {
@@ -299,14 +393,47 @@ def run_pipeline(
         assert temp_merged is not None
         replace_file(temp_merged, paths.musicxml_path)
         temp_merged = None
+        if prep:
+            for index, (temp_path, prepped_path) in enumerate(
+                zip(temp_prepped_paths, prepped_paths)
+            ):
+                assert temp_path is not None
+                replace_file(temp_path, prepped_path)
+                temp_prepped_paths[index] = None
+            for stale_prepped in sorted(paths.work_dir.glob("prepped_*.png")):
+                if stale_prepped.resolve() not in {
+                    path.resolve() for path in prepped_paths
+                }:
+                    remove_file_strict(stale_prepped)
+        else:
+            for stale_prepped in sorted(paths.work_dir.glob("prepped_*.png")):
+                remove_file_strict(stale_prepped)
+        if derive_midi:
+            assert temp_midi is not None
+            replace_file(temp_midi, paths.midi_path)
+            temp_midi = None
+        else:
+            remove_file_strict(paths.midi_path)
 
-        outputs = outputs_records([*page_paths, paths.musicxml_path])
+        output_paths = [
+            *page_paths,
+            paths.musicxml_path,
+            *prepped_paths,
+        ]
+        if derive_midi:
+            output_paths.append(paths.midi_path)
+        outputs = outputs_records(output_paths)
         statistics = {
             "pages": page_count,
+            "measures": merged_measure_count,
+            "note_count": merged_notes,
+            "rest_count": merged_rests,
             "merged_measures": merged_measure_count,
             "merged_note_count": merged_notes,
             "merged_rest_count": merged_rests,
             "page_details": page_details,
+            "prep": {"enabled": bool(prep), "max_skew": max_skew},
+            "derived_midi": derived_midi_info,
             "omr_backend": "homr",
             "omr_version": omr_version,
             "confidence": {
@@ -361,5 +488,10 @@ def run_pipeline(
         for temp in temp_page_paths:
             if temp is not None:
                 remove_path(temp)
+        for temp in temp_prepped_paths:
+            if temp is not None:
+                remove_path(temp)
         if temp_merged is not None:
             remove_path(temp_merged)
+        if temp_midi is not None:
+            remove_path(temp_midi)

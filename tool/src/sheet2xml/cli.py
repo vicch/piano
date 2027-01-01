@@ -49,12 +49,40 @@ def build_parser() -> argparse.ArgumentParser:
         help="PDF rasterization resolution in DPI (images are passed as-is; default: 300)",
     )
 
+    prep = parser.add_argument_group("prep tuning")
+    prep.add_argument(
+        "--prep",
+        action="store_true",
+        default=False,
+        help=(
+            "Run light adaptive scan prep before OMR (deskew, illumination "
+            "flatten, isolated-noise removal; default: off)"
+        ),
+    )
+    prep.add_argument(
+        "--max-skew",
+        type=float,
+        default=3.0,
+        help="Trust deskew estimates up to this many degrees (default: 3; only with --prep)",
+    )
+
     omr = parser.add_argument_group("OMR tuning")
     omr.add_argument(
         "--timeout",
         type=float,
         default=1800.0,
         help="Per-page homr timeout in seconds (default: 1800)",
+    )
+
+    derived = parser.add_argument_group("derived MIDI")
+    derived.add_argument(
+        "--midi",
+        action="store_true",
+        default=False,
+        help=(
+            "Derive a plain quantized two-track recognized.mid (RH/LH) from "
+            "merged recognized.musicxml (default: off)"
+        ),
     )
 
     environment = parser.add_argument_group("environment and config")
@@ -84,6 +112,9 @@ def main(argv: list[str] | None = None) -> int:
             title_source="flag" if args.title else "derived",
             dpi=args.dpi,
             timeout=args.timeout,
+            prep=args.prep,
+            max_skew=args.max_skew,
+            derive_midi=args.midi,
         )
     except (FileNotFoundError, ValueError, RuntimeError) as exc:
         err(f"Error: {exc}")

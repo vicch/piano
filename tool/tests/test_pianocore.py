@@ -271,10 +271,14 @@ def test_cli_help_groups_tuning_defaults_and_has_no_removed_options():
     sheet_help = sheet_parser().format_help()
     assert "target options:" in sheet_help
     assert "rasterization tuning:" in sheet_help
+    assert "prep tuning:" in sheet_help
     assert "OMR tuning:" in sheet_help
+    assert "derived MIDI:" in sheet_help
     assert "environment and config:" in sheet_help
     assert "default:" in sheet_help
     assert "--dpi" in sheet_help and "--timeout" in sheet_help
+    assert "--prep" in sheet_help and "--max-skew" in sheet_help
+    assert "--midi" in sheet_help
     for removed in (
         "--steps",
         "--resume",

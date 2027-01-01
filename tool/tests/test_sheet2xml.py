@@ -120,6 +120,7 @@ def _fake_recognize_factory(
         page_label="1",
         dpi=300.0,
         timeout=1800.0,
+        prepared_image=None,
     ):
         call_index = state["index"]
         state["index"] += 1
@@ -151,7 +152,7 @@ def _fake_recognize_factory(
                 "--python",
                 "3.12",
                 "--from",
-                "homr[cpu]",
+                "homr[cpu]==1.0.0",
                 "homr",
                 "image.png",
             ],
@@ -177,6 +178,9 @@ def test_cli_parser_defaults():
     assert args.select is None
     assert args.dpi == 300.0
     assert args.timeout == 1800.0
+    assert args.prep is False
+    assert args.max_skew == 3.0
+    assert args.midi is False
     assert args.env_file is None
     assert not hasattr(args, "steps")
     assert not hasattr(args, "resume")
@@ -198,6 +202,10 @@ def test_cli_parser_custom_options():
             "150",
             "--timeout",
             "60",
+            "--prep",
+            "--max-skew",
+            "2.5",
+            "--midi",
             "--env-file",
             "my.env",
         ]
@@ -207,6 +215,9 @@ def test_cli_parser_custom_options():
     assert args.select == "2"
     assert args.dpi == 150.0
     assert args.timeout == 60.0
+    assert args.prep is True
+    assert args.max_skew == 2.5
+    assert args.midi is True
     assert args.env_file == Path("my.env")
 
 
@@ -218,6 +229,10 @@ def test_cli_parser_rejects_removed_options():
         ["--chunk-seconds", "20"],
         ["--clean"],
         ["--omr-backend", "oemer"],
+        ["--binary"],
+        ["--background-method", "morph"],
+        ["--no-deskew"],
+        ["--preview"],
     ):
         with pytest.raises(SystemExit):
             parser.parse_args(["Foo", *removed])
@@ -413,7 +428,7 @@ def test_homr_argv_construction_and_output_detection(tmp_path, monkeypatch):
         "--python",
         "3.12",
         "--from",
-        "homr[cpu]",
+        "homr[cpu]==1.0.0",
         "homr",
         "image.png",
     ]
@@ -530,7 +545,7 @@ def test_homr_version_command(monkeypatch):
         "--python",
         "3.12",
         "--from",
-        "homr[cpu]",
+        "homr[cpu]==1.0.0",
     ]
     assert seen["argv"][8:10] == ["python", "-c"]
 
@@ -1023,3 +1038,510 @@ def test_main_cli(tmp_path, monkeypatch):
     assert exit_code == 0
     assert (piece / "CliSong" / "recognized.musicxml").exists()
     assert (piece / "CliSong" / "sheet2xml.report.json").exists()
+
+
+# ---------------------------------------------------------------------------
+# Prep (synthetic images) and derived MIDI
+# ---------------------------------------------------------------------------
+
+
+def _synth_clean_image():
+    import cv2
+    import numpy as np
+
+    img = np.full((240, 500), 255, dtype=np.uint8)
+    for base in (50, 96, 150, 196):
+        for i in range(5):
+            y = base + i * 12
+            cv2.line(img, (20, y), (480, y), 0, 1)
+    for cx, cy in [(100, 68), (180, 115), (260, 68), (340, 165)]:
+        cv2.circle(img, (cx, cy), 6, 0, -1)
+    cv2.rectangle(img, (220, 162), (223, 165), 0, -1)
+    return img
+
+
+def _save_array(arr, path: Path) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    Image.fromarray(arr).save(path)
+    return path
+
+
+def test_prep_clean_page_near_unchanged_and_gating(tmp_path):
+    from sheet2xml.prep import preprocess_page
+
+    clean = _synth_clean_image()
+    source = _save_array(clean, tmp_path / "clean.png")
+    out = tmp_path / "clean_out.png"
+    measurements = preprocess_page(source, out)
+
+    assert measurements["deskewed"] is False
+    assert measurements["illumination_corrected"] is False
+    assert measurements["denoised"] is False
+    assert measurements["staff_space_px"] == 12
+    assert measurements["background_range"] < 12.0
+    assert measurements["noise_pct"] < 0.05
+    assert measurements["changed_pixels"] == 0
+    assert any(s.startswith("deskew:") for s in measurements["steps_skipped"])
+    assert any(s.startswith("illumination:") for s in measurements["steps_skipped"])
+    assert any(s.startswith("denoise:") for s in measurements["steps_skipped"])
+    assert measurements["steps_applied"] == []
+    import numpy as np
+
+    assert np.array_equal(np.array(Image.open(out)), clean)
+
+
+def test_prep_deskews_skewed_image_and_respects_trust_cap(tmp_path):
+    import cv2
+    from sheet2xml.prep import estimate_skew, preprocess_page
+
+    clean = _synth_clean_image()
+    matrix = cv2.getRotationMatrix2D((250, 120), 2.0, 1.0)
+    rotated = cv2.warpAffine(
+        clean, matrix, (500, 240), flags=cv2.INTER_LINEAR, borderValue=255
+    )
+    source = _save_array(rotated, tmp_path / "rotated.png")
+    out = tmp_path / "rotated_out.png"
+    measurements = preprocess_page(source, out, max_skew=3.0)
+    assert measurements["deskewed"] is True
+    assert 1.0 < abs(measurements["skew_angle_deg"]) < 3.0
+    assert any(s.startswith("deskew: rotated") for s in measurements["steps_applied"])
+    residual_angle, _ = estimate_skew(
+        __import__("numpy").array(Image.open(out)), max_angle=5.0
+    )
+    assert abs(residual_angle) < 0.15
+
+    # Trust cap: a 5-degree skew is outside --max-skew 3 and must not be rotated.
+    matrix5 = cv2.getRotationMatrix2D((250, 120), 5.0, 1.0)
+    rotated5 = cv2.warpAffine(
+        clean, matrix5, (500, 240), flags=cv2.INTER_LINEAR, borderValue=255
+    )
+    source5 = _save_array(rotated5, tmp_path / "rotated5.png")
+    out5 = tmp_path / "rotated5_out.png"
+    measurements5 = preprocess_page(source5, out5, max_skew=3.0)
+    assert measurements5["deskewed"] is False
+    assert measurements5["steps_applied"] == []
+    assert any(
+        "deskew" in s and "fewer than 3" in s
+        for s in measurements5["steps_skipped"]
+    )
+
+
+def test_prep_flattens_uneven_illumination(tmp_path):
+    import numpy as np
+    from sheet2xml.prep import preprocess_page
+
+    clean = _synth_clean_image()
+    height, width = clean.shape
+    yy, xx = np.mgrid[0:height, 0:width]
+    background = (150 + 90 * (xx / (width - 1))).astype(np.uint8)
+    ink = clean < 128
+    uneven = background.copy()
+    uneven[ink] = (background[ink] * 0.15).astype(np.uint8)
+    source = _save_array(uneven, tmp_path / "uneven.png")
+    out = tmp_path / "uneven_out.png"
+    measurements = preprocess_page(source, out)
+    assert measurements["illumination_corrected"] is True
+    assert measurements["background_range"] >= 12.0
+    assert any(s.startswith("illumination: corrected") for s in measurements["steps_applied"])
+
+    output = np.array(Image.open(out))
+    paper_mask = ~ink
+    before_spread = float(
+        np.percentile(uneven[paper_mask], 95)
+        - np.percentile(uneven[paper_mask], 5)
+    )
+    after_spread = float(
+        np.percentile(output[paper_mask], 95)
+        - np.percentile(output[paper_mask], 5)
+    )
+    assert after_spread < before_spread / 3
+    assert after_spread < 25.0
+
+
+def test_prep_removes_isolated_noise_and_preserves_staff_and_dots(tmp_path):
+    import numpy as np
+    from sheet2xml.prep import preprocess_page
+
+    clean = _synth_clean_image()
+    noisy = clean.copy()
+    rng = np.random.default_rng(1)
+    specks: list[tuple[int, int]] = []
+    for _ in range(400):
+        x = int(rng.integers(5, 495))
+        y = int(rng.integers(5, 235))
+        if noisy[max(0, y - 2) : y + 3, max(0, x - 2) : x + 3].min() < 200:
+            continue
+        noisy[y, x] = 0
+        specks.append((x, y))
+        if len(specks) >= 150:
+            break
+    source = _save_array(noisy, tmp_path / "noisy.png")
+    out = tmp_path / "noisy_out.png"
+    measurements = preprocess_page(source, out)
+    assert measurements["denoised"] is True
+    assert measurements["noise_pct"] >= 0.05
+    assert measurements["specks_removed"] == len(specks)
+    assert any(s.startswith("denoise: removed") for s in measurements["steps_applied"])
+    output = np.array(Image.open(out))
+    assert all(output[y, x] > 200 for x, y in specks)
+    staff_pixels = clean < 128
+    assert np.all(output[staff_pixels] < 128)
+    # 4x4 musical dot survives.
+    assert np.all(output[162:166, 220:224] < 128)
+
+
+def test_prep_missing_dependencies_names_install_command(monkeypatch):
+    import builtins
+    from sheet2xml import prep as prep_module
+
+    real_import = builtins.__import__
+
+    def fake_import(name, *args, **kwargs):
+        if name == "cv2":
+            raise ImportError("missing cv2")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", fake_import)
+    with pytest.raises(RuntimeError, match="uv sync --extra sheet"):
+        prep_module.preprocess_page(Path("x.png"), Path("y.png"))
+
+
+def test_prep_off_does_not_import_cv2(tmp_path):
+    import subprocess as subprocess_module
+    import sys
+
+    code = (
+        "import sys; import sheet2xml.cli; "
+        "assert 'cv2' not in sys.modules, 'cv2 imported without prep'; "
+        "print('ok')"
+    )
+    proc = subprocess_module.run(
+        [sys.executable, "-c", code],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert "ok" in proc.stdout
+
+
+def test_run_pipeline_prep_outputs_and_report(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    piece = tmp_path / "sheet" / "PrepSong"
+    piece.mkdir(parents=True)
+    clean = _synth_clean_image()
+    source = _save_array(clean, piece / "PrepSong.png")
+    seen: dict = {}
+
+    def fake_recognize(source_path, out_musicxml, *, prepared_image=None, **kwargs):
+        seen["prepared_image"] = prepared_image
+        assert prepared_image is not None and Path(prepared_image).exists()
+        Path(out_musicxml).write_text(_homr_musicxml(1), encoding="utf-8")
+        return PageRunResult(
+            output_path=Path(out_musicxml),
+            argv=["uvx", "homr", "image.png"],
+            cwd="C:/Temp/sheet2xml-test",
+            image_name="image.png",
+            image_sha256=hashlib.sha256(Path(prepared_image).read_bytes()).hexdigest(),
+            elapsed_seconds=0.5,
+        )
+
+    monkeypatch.setattr(sheet_pipeline, "recognize_page", fake_recognize)
+    monkeypatch.setattr(sheet_pipeline, "homr_version", lambda: "1.0.0")
+    paths, title = Sheet2XmlPaths.from_target(source)
+    work_dir = piece / "PrepSong"
+    run_pipeline(paths, Config.load(), title=title, prep=True, max_skew=2.5)
+
+    prepped = work_dir / "prepped_001.png"
+    assert prepped.exists()
+    assert seen["prepared_image"] is not None
+    report = json.loads((work_dir / "sheet2xml.report.json").read_text(encoding="utf-8"))
+    assert report["parameters"]["prep"] is True
+    assert report["parameters"]["max_skew"] == 2.5
+    assert report["statistics"]["prep"] == {"enabled": True, "max_skew": 2.5}
+    prep_info = report["statistics"]["page_details"][0]["prep"]
+    assert prep_info is not None
+    assert prep_info["staff_space_px"] == 12
+    assert prep_info["deskewed"] is False
+    assert "steps_skipped" in prep_info and "steps_applied" in prep_info
+    assert prep_info["prepped_sha256"] == hashlib.sha256(prepped.read_bytes()).hexdigest()
+    assert report["statistics"]["page_details"][0]["input_page_image_sha256"] == (
+        hashlib.sha256(prepped.read_bytes()).hexdigest()
+    )
+    assert str(prepped.resolve()) in {entry["path"] for entry in report["outputs"]}
+    names = {item["name"] for item in report["available_parameters"]}
+    assert {"--prep", "--max-skew", "--midi"} <= names
+
+
+def test_run_pipeline_prep_off_leaves_no_prepped_files_or_cv2_dependency(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    piece = tmp_path / "sheet" / "NoPrep"
+    piece.mkdir(parents=True)
+    _write_image(piece / "NoPrep.png")
+    monkeypatch.setattr(
+        sheet_pipeline, "recognize_page", _fake_recognize_factory([_homr_musicxml(1)])
+    )
+    monkeypatch.setattr(sheet_pipeline, "homr_version", lambda: "1.0.0")
+    paths, title = Sheet2XmlPaths.from_target("NoPrep")
+    run_pipeline(paths, Config.load(), title=title)
+    work_dir = piece / "NoPrep"
+    assert not list(work_dir.glob("prepped_*.png"))
+    assert not (work_dir / "recognized.mid").exists()
+    report = json.loads((work_dir / "sheet2xml.report.json").read_text(encoding="utf-8"))
+    assert report["parameters"]["prep"] is False
+    assert report["statistics"]["page_details"][0]["prep"] is None
+    assert report["statistics"]["derived_midi"] == {"requested": False, "produced": False}
+
+
+def _derived_midi_fixture_xml() -> str:
+    return """<?xml version="1.0" encoding="UTF-8"?>
+<score-partwise version="4.0"><part-list>
+<score-part id="P1"><part-name>RH</part-name></score-part>
+<score-part id="P2"><part-name>LH</part-name></score-part></part-list>
+<part id="P1">
+  <measure number="1">
+    <attributes><divisions>4</divisions><key><fifths>0</fifths></key>
+      <time><beats>3</beats><beat-type>4</beat-type></time>
+      <clef><sign>G</sign><line>2</line></clef></attributes>
+    <direction><direction-type><metronome><per-minute>60</per-minute></metronome>
+      </direction-type><sound tempo="60"/></direction>
+    <barline location="left"><repeat direction="forward"/></barline>
+    <note><pitch><step>E</step><octave>5</octave></pitch><duration>4</duration>
+      <voice>1</voice><type>quarter</type></note>
+    <note><pitch><step>C</step><octave>5</octave></pitch><duration>8</duration>
+      <voice>1</voice><type>half</type><tie type="start"/></note>
+  </measure>
+  <measure number="2">
+    <note><pitch><step>C</step><octave>5</octave></pitch><duration>4</duration>
+      <voice>1</voice><type>quarter</type><tie type="stop"/></note>
+    <note><pitch><step>F</step><octave>5</octave></pitch><duration>8</duration>
+      <voice>1</voice><type>half</type></note>
+    <barline location="right"><repeat direction="backward"/></barline>
+  </measure>
+</part>
+<part id="P2">
+  <measure number="1">
+    <attributes><divisions>4</divisions><key><fifths>0</fifths></key>
+      <time><beats>3</beats><beat-type>4</beat-type></time>
+      <clef><sign>F</sign><line>4</line></clef></attributes>
+    <note><pitch><step>C</step><octave>3</octave></pitch><duration>12</duration>
+      <voice>1</voice><type>half</type><dot/></note>
+  </measure>
+  <measure number="2">
+    <note><pitch><step>G</step><octave>3</octave></pitch><duration>12</duration>
+      <voice>1</voice><type>half</type><dot/></note>
+  </measure>
+</part></score-partwise>"""
+
+
+def test_derive_midi_two_tracks_ties_tempo_time_and_no_repeat_unroll(tmp_path):
+    from sheet2xml.midi import derive_midi_from_musicxml
+    import mido
+
+    xml = tmp_path / "recognized.musicxml"
+    xml.write_text(_derived_midi_fixture_xml(), encoding="utf-8")
+    out = tmp_path / "recognized.mid"
+    stats = derive_midi_from_musicxml(xml, out)
+
+    assert stats["tracks"] == ["RH", "LH"]
+    assert stats["rh_notes"] == 3
+    assert stats["lh_notes"] == 2
+    assert stats["raw_note_events"] == 6
+    assert stats["ties_merged"] == 1
+    assert stats["tempo_bpm"] == 60.0
+    assert stats["time_signature"] == "3/4"
+    assert stats["repeats_unrolled"] is False
+    assert stats["humanized"] is False
+    assert stats["auto_pedal"] is False
+
+    midi = mido.MidiFile(str(out))
+    assert len(midi.tracks) == 2
+    names = [
+        next(m.name for m in track if m.type == "track_name")
+        for track in midi.tracks
+    ]
+    assert names == ["RH", "LH"]
+    tempo = next(m for m in midi.tracks[0] if m.type == "set_tempo")
+    assert round(mido.tempo2bpm(tempo.tempo)) == 60
+    time_sig = next(m for m in midi.tracks[0] if m.type == "time_signature")
+    assert (time_sig.numerator, time_sig.denominator) == (3, 4)
+
+    def sounding_notes(track):
+        absolute = 0
+        active: dict[int, int] = {}
+        result: list[tuple[int, int, int]] = []
+        for message in track:
+            absolute += message.time
+            if message.type == "note_on" and message.velocity > 0:
+                active[message.note] = absolute
+            elif message.type in {"note_off"} or (
+                message.type == "note_on" and message.velocity == 0
+            ):
+                start = active.pop(message.note, None)
+                if start is not None:
+                    result.append((message.note, start, absolute - start))
+        return sorted(result)
+
+    rh = sounding_notes(midi.tracks[0])
+    lh = sounding_notes(midi.tracks[1])
+    assert rh == [
+        (72, 480, 1440),  # C5 tied across the barline: 3 quarter notes
+        (76, 0, 480),     # E5
+        (77, 1920, 960),  # F5
+    ]
+    assert lh == [(48, 0, 1440), (55, 1440, 1440)]
+    assert all(
+        m.channel == 0
+        for m in midi.tracks[0]
+        if m.type in {"note_on", "note_off"}
+    )
+    assert all(
+        m.channel == 1
+        for m in midi.tracks[1]
+        if m.type in {"note_on", "note_off"}
+    )
+
+
+def test_run_pipeline_midi_derived_report(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    piece = tmp_path / "sheet" / "MidiSong"
+    piece.mkdir(parents=True)
+    _write_image(piece / "MidiSong.png")
+    monkeypatch.setattr(
+        sheet_pipeline,
+        "recognize_page",
+        _fake_recognize_factory([_derived_midi_fixture_xml()]),
+    )
+    monkeypatch.setattr(sheet_pipeline, "homr_version", lambda: "1.0.0")
+    paths, title = Sheet2XmlPaths.from_target("MidiSong")
+    run_pipeline(paths, Config.load(), title=title, derive_midi=True)
+    work_dir = piece / "MidiSong"
+    midi_path = work_dir / "recognized.mid"
+    assert midi_path.exists()
+    report = json.loads((work_dir / "sheet2xml.report.json").read_text(encoding="utf-8"))
+    derived = report["statistics"]["derived_midi"]
+    assert derived["derived"] is True
+    assert derived["requested"] is True
+    assert derived["produced"] is True
+    assert derived["tracks"] == ["RH", "LH"]
+    assert derived["rh_notes"] == 3 and derived["lh_notes"] == 2
+    assert derived["tempo_bpm"] == 60.0
+    assert derived["time_signature"] == "3/4"
+    assert derived["ties_merged"] == 1
+    assert derived["repeats_unrolled"] is False
+    assert derived["source_musicxml"] == str((work_dir / "recognized.musicxml").resolve())
+    assert derived["source_musicxml_sha256"] == hashlib.sha256(
+        (work_dir / "recognized.musicxml").read_bytes()
+    ).hexdigest()
+    assert derived["output_sha256"] == hashlib.sha256(midi_path.read_bytes()).hexdigest()
+    assert str(midi_path.resolve()) in {entry["path"] for entry in report["outputs"]}
+
+
+def test_run_pipeline_prep_midi_failed_rerun_preserves_outputs(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    piece = tmp_path / "sheet" / "Keep"
+    piece.mkdir(parents=True)
+    clean = _synth_clean_image()
+    _save_array(clean, piece / "Keep.png")
+    monkeypatch.setattr(
+        sheet_pipeline,
+        "recognize_page",
+        _fake_recognize_factory([_derived_midi_fixture_xml()]),
+    )
+    monkeypatch.setattr(sheet_pipeline, "homr_version", lambda: "1.0.0")
+    paths, title = Sheet2XmlPaths.from_target("Keep")
+    work_dir = piece / "Keep"
+    run_pipeline(
+        paths, Config.load(), title=title, prep=True, derive_midi=True
+    )
+    assert (work_dir / "prepped_001.png").exists()
+    assert (work_dir / "recognized.mid").exists()
+    before = _snapshot(work_dir)
+
+    # Failure while deriving MIDI (only requested via --midi) preserves everything.
+    def explode(*args, **kwargs):
+        raise RuntimeError("MIDI derive exploded")
+
+    monkeypatch.setattr(sheet_pipeline, "derive_midi_from_musicxml", explode)
+
+    def failing_recognize(source_path, out_musicxml, **kwargs):
+        Path(out_musicxml).write_text(_derived_midi_fixture_xml(), encoding="utf-8")
+        return PageRunResult(
+            output_path=Path(out_musicxml),
+            argv=["uvx", "homr", "image.png"],
+            cwd="C:/Temp/sheet2xml-test",
+            image_name="image.png",
+            image_sha256="0" * 64,
+            elapsed_seconds=0.1,
+        )
+
+    monkeypatch.setattr(sheet_pipeline, "recognize_page", failing_recognize)
+    with pytest.raises(RuntimeError, match="MIDI derive exploded"):
+        run_pipeline(paths, Config.load(), title=title, prep=True, derive_midi=True)
+    after = _snapshot(work_dir)
+    after.pop("sheet2xml.failed.report.json", None)
+    assert after == before
+    assert list(work_dir.glob("*.tmp*")) == []
+    assert list(work_dir.glob(".*.tmp*")) == []
+    failed = json.loads(
+        (work_dir / "sheet2xml.failed.report.json").read_text(encoding="utf-8")
+    )
+    assert failed["status"] == "failed"
+    assert "MIDI derive exploded" in failed["error"]
+    assert (work_dir / "recognized.mid").resolve() in {
+        Path(entry["path"]).resolve() for entry in failed["outputs"]
+    }
+    assert (work_dir / "prepped_001.png").resolve() in {
+        Path(entry["path"]).resolve() for entry in failed["outputs"]
+    }
+
+    # Success without --prep/--midi removes the now-stale optional artifacts.
+    monkeypatch.setattr(
+        sheet_pipeline,
+        "recognize_page",
+        _fake_recognize_factory([_derived_midi_fixture_xml()]),
+    )
+    run_pipeline(paths, Config.load(), title=title, prep=False, derive_midi=False)
+    assert not (work_dir / "prepped_001.png").exists()
+    assert not (work_dir / "recognized.mid").exists()
+    assert not (work_dir / "sheet2xml.failed.report.json").exists()
+
+
+def test_validator_suppresses_plausible_pickup_beat_sum(tmp_path):
+    def page_xml(first_duration: int, last_duration: int) -> str:
+        def part(pid: str, clef: str) -> str:
+            return (
+                f'<part id="{pid}">'
+                '<measure number="1"><attributes><divisions>4</divisions>'
+                '<key><fifths>0</fifths></key>'
+                '<time><beats>4</beats><beat-type>4</beat-type></time>'
+                f"<clef><sign>{clef}</sign><line>2</line></clef></attributes>"
+                f"<note><pitch><step>C</step><octave>5</octave></pitch>"
+                f"<duration>{first_duration}</duration><type>quarter</type></note>"
+                "</measure>"
+                '<measure number="2"><note><pitch><step>C</step><octave>5</octave></pitch>'
+                "<duration>16</duration><type>whole</type></note></measure>"
+                f'<measure number="3"><note><pitch><step>C</step><octave>5</octave></pitch>'
+                f"<duration>{last_duration}</duration><type>half</type></note>"
+                "</measure></part>"
+            )
+
+        return (
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            '<score-partwise version="4.0"><part-list>'
+            '<score-part id="P1"><part-name>Treble</part-name></score-part>'
+            '<score-part id="P2"><part-name>Bass</part-name></score-part>'
+            "</part-list>" + part("P1", "G") + part("P2", "F") + "</score-partwise>"
+        )
+
+    pickup_path = tmp_path / "pickup.musicxml"
+    pickup_path.write_text(page_xml(4, 12), encoding="utf-8")
+    pickup_warnings = MusicXMLValidator().validate_page(pickup_path, 1)
+    assert not any("beat-sum" in w for w in pickup_warnings)
+
+    incomplete_path = tmp_path / "incomplete.musicxml"
+    incomplete_path.write_text(page_xml(4, 16), encoding="utf-8")
+    incomplete_warnings = MusicXMLValidator().validate_page(incomplete_path, 1)
+    assert any(
+        w.startswith("beat-sum: page 1, measure 1") for w in incomplete_warnings
+    )
