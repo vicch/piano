@@ -785,7 +785,7 @@ def test_audio_paths_rejects_midi_input(tmp_path, monkeypatch):
     piece_dir.mkdir(parents=True)
     midi = piece_dir / "Mixed.mid"
     midi.write_bytes(b"midi")
-    with pytest.raises(ValueError, match="midi2ly"):
+    with pytest.raises(ValueError, match="midi2xml"):
         AudioPaths.from_target(midi)
 
 

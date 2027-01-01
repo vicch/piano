@@ -70,13 +70,19 @@ def _load_musicxml_parts(path: Path):
         score = None
     if score is not None:
         parts = list(score.parts)
-        if len(parts) >= 2:
+        if len(parts) == 2:
             treble, bass = parts[0], parts[1]
             measure_count = max(
                 len(list(treble.getElementsByClass("Measure"))),
                 len(list(bass.getElementsByClass("Measure"))),
             )
             return treble, bass, measure_count
+        if len(parts) > 2:
+            raise ValueError(
+                f"MusicXML has {len(parts)} parts/staves; xml2ly supports a piano "
+                "grand staff with two staves only (extra staves are not supported): "
+                f"{path}"
+            )
     return load_grand_staff(path)
 
 

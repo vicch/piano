@@ -1,10 +1,11 @@
 # tool
 
-Local Python project for working with piano scores. It ships four atomic stage CLIs over a shared core (`src/pianocore`: config, target selection, MusicXML handling, deterministic MusicXML-to-LilyPond conversion, atomic file and report helpers):
+Local Python project for working with piano scores. It ships five atomic stage CLIs over a shared core (`src/pianocore`: config, target selection, MusicXML handling, deterministic MusicXML-to-LilyPond conversion, atomic file and report helpers):
 
 - **audio2midi** — solo-piano audio (or a YouTube URL with the optional `audio` extra) -> raw MuScriptor MIDI on the local GPU. One stage: transcribe only.
 - **midi2xml** — MIDI piano file -> optional MIDI cleaning -> MuseScore structuring -> structured MusicXML.
-- **xml2ly** — structured MusicXML -> MusicXML chunks -> deterministic LilyPond score.
+- **sheet2xml** — sheet-music PDF/page images -> homr optical music recognition -> recognized MusicXML (per page + merged).
+- **xml2ly** — structured or recognized MusicXML -> MusicXML chunks -> deterministic LilyPond score.
 - **ly2audio** — LilyPond score + its MIDI file -> expressive solo piano MP3 (score interpretation, performance engine, sampled renderer).
 
 ```text
@@ -29,6 +30,15 @@ audio file / YouTube URL
         v
     ly2audio   ---> <title>.mp3 + <title>.expressive.mid + <title>.wav +
                    ly2audio.report.json
+
+sheet PDF / page images (alternative MusicXML route)
+        |
+        v
+   sheet2xml   ---> recognized_001.musicxml ... + recognized.musicxml +
+        |           sheet2xml.report.json
+        v
+   xml2ly      ---> chunks/ + lilypond_chunks/ + <title>.ly +
+                   xml2ly.report.json
 ```
 
 The stage boundary (inspect/promote, edit LilyPond) is the checkpoint. Each stage is atomic: it runs from start to finish every time and is rerun with new tuning parameters instead of resuming.
@@ -40,6 +50,7 @@ Install dependencies for the stages you need; heavy dependencies are isolated in
 ```bash
 uv sync                                   # shared core only - everything midi2xml and xml2ly need (midi2xml drives the external MuseScore CLI)
 uv sync --extra audio                     # optional YouTube URL download for audio2midi (yt-dlp); MuScriptor itself runs via `uvx`
+uv sync --extra sheet                     # optional PDF rasterization for sheet2xml (pypdfium2 + Pillow); homr itself runs via `uvx`
 uv sync --extra dev                       # development and test dependencies (pytest)
 uv sync --extra audio --extra dev         # both
 ```
@@ -60,6 +71,9 @@ sheet/<name>/
 │   ├── cleaned.mid              # midi2xml cleaning output (only when cleaning ran)
 │   ├── structured.musicxml      # midi2xml structuring output
 │   ├── midi2xml.report.json     # midi2xml stage report
+│   ├── recognized_001.musicxml  # sheet2xml per-page homr output
+│   ├── recognized.musicxml      # sheet2xml merged seam artifact
+│   ├── sheet2xml.report.json    # sheet2xml stage report
 │   ├── chunks/                  # xml2ly MusicXML chunks
 │   ├── lilypond_chunks/         # xml2ly engraved LilyPond chunks
 │   ├── <title>.ly               # xml2ly LilyPond output
@@ -76,13 +90,13 @@ Promote a generated file to `sheet/<name>/` manually when it becomes the decided
 
 ### Atomic writes and overwrite semantics
 
-Each stage builds every new output as a temp file in the same directory (and, for `xml2ly`'s `chunks/` and `lilypond_chunks/`, as a temp sibling directory) and swaps it over the previous output only after the whole stage succeeds. Primary outputs are never deleted at the start of a run: a failed, timed-out or interrupted rerun leaves the previous good `transcribed.mid`, `cleaned.mid`, MusicXML, `.ly`, chunk directories, MP3/intermediates and the last successful `<stage>.report.json` byte-identical. URL downloads likewise write to a temp name and replace the previous download only on success.
+Each stage builds every new output as a temp file in the same directory (and, for `xml2ly`'s `chunks/` and `lilypond_chunks/`, as a temp sibling directory) and swaps it over the previous output only after the whole stage succeeds. Primary outputs are never deleted at the start of a run: a failed, timed-out or interrupted rerun leaves the previous good `transcribed.mid`, `cleaned.mid`, MusicXML (including `recognized_*.musicxml`/`recognized.musicxml`), `.ly`, chunk directories, MP3/intermediates and the last successful `<stage>.report.json` byte-identical. URL downloads likewise write to a temp name and replace the previous download only on success.
 
 A failed run writes `<stage>.failed.report.json` (`"status": "failed"`, `"error"`, parameters attempted, and hashes of any artifacts actually left on disk), so the last successful report and provenance survive. The next successful run removes the stale `<stage>.failed.report.json`. If a final replace or cleanup fails (for example a file locked by another app on Windows), the error names the affected output path instead of being swallowed. A stage refuses to run if one of its output paths would overwrite its own input file. Inputs are never modified.
 
 ### Stage reports
 
-Every run writes a report in the target work directory: `<stage>.report.json` on success (`audio2midi.report.json`, `midi2xml.report.json`, `xml2ly.report.json`, `ly2audio.report.json`) and `<stage>.failed.report.json` on failure (for example `midi2xml.failed.report.json`). Reports contain:
+Every run writes a report in the target work directory: `<stage>.report.json` on success (`audio2midi.report.json`, `midi2xml.report.json`, `sheet2xml.report.json`, `xml2ly.report.json`, `ly2audio.report.json`) and `<stage>.failed.report.json` on failure (for example `midi2xml.failed.report.json`). Reports contain:
 
 - the stage name, status (`ok` / `failed`), UTC timestamp and runtime in seconds;
 - input path(s) with SHA-256 and size (URL inputs also record the URL and the downloaded file);
@@ -90,8 +104,8 @@ Every run writes a report in the target work directory: `<stage>.report.json` on
 - every effective parameter value used, including defaults and env/config values that took effect, plus the effective `--select` value and `title_source` (`flag` or `derived`);
 - `available_parameters`: each tuning parameter with its name, default and one-line description mirroring `--help`;
 - external tool versions where obtainable (MuScriptor model size/options, version if obtainable, and exact MuScriptor argv; MuseScore version and exact MuseScore argv; FFmpeg version; music21 version for `xml2ly`; the `gpu_device_present` field reports nvidia-smi device presence, not proof that CUDA was used);
-- `source_type` where relevant: `midi2xml` records `midi-structured`; `xml2ly` records the input MusicXML source type from a sibling stage report whose recorded output SHA-256 matches the input (`midi-structured` for `midi2xml` output, otherwise `unknown`);
-- stage statistics (audio duration, detected tempo/time signature and read-back MIDI track note counts for audio2midi; cleaning statistics and measure count for midi2xml; measure/chunk counts for xml2ly; note events, duration and warnings for ly2audio).
+- `source_type` where relevant: `midi2xml` records `midi-structured`; `sheet2xml` records `sheet-omr`; `xml2ly` records the input MusicXML source type from a sibling stage report whose recorded output SHA-256 matches the input (`midi-structured` for `midi2xml` output, `sheet-omr` for `sheet2xml` output, otherwise `unknown`);
+- stage statistics (audio duration, detected tempo/time signature and read-back MIDI track note counts for audio2midi; cleaning statistics and measure count for midi2xml; per-page input/output hashes, note/measure/rest counts, timings, argv and merged totals for sheet2xml; measure/chunk counts for xml2ly; note events, duration and warnings for ly2audio), plus a top-level `warnings` list where a stage produces manual-correction worklists (sheet2xml).
 
 ### Multiple targets in one piece
 
@@ -99,6 +113,7 @@ A piece directory may contain more than one variant (for example `v1.mid`/`v1.ly
 
 - `audio2midi` treats each top-level audio file (`.mp3`, `.wav`, `.flac`, `.m4a`, `.ogg`, plus `.opus`/`.webm` for downloaded audio) as one target.
 - `midi2xml` treats each top-level `.mid`/`.midi` stem as one target (skipping a LilyPond-produced `<piece>.mid` export when other MIDI inputs are present).
+- `sheet2xml` treats each top-level PDF as one target (PDFs take precedence over loose page images in the same directory); without PDFs it groups page images into page sets by stripping trailing page numbers (`1.png`/`2.png`, `page1.png`), sorted naturally. An explicit image file processes that image only.
 - `xml2ly` treats each top-level `.musicxml`/`.xml`/`.mxl` file as one target.
 - `ly2audio` treats each top-level `.mid`/`.midi` stem as one target, paired with a same-stem `.ly` when present.
 
@@ -123,9 +138,9 @@ Passing the exact file path (for example `sheet/sample/v1.mid` or `sheet/sample/
 
 ## Common CLI interface
 
-All four stages share:
+All five stages share:
 
-- `target` — bare piece name (looked up under `sheet/`), piece directory, or explicit input file path (a YouTube URL for `audio2midi`). If an explicit input file's parent directory is already a stage target work directory (it contains any `<stage>.report.json`), that directory is reused as the work directory and its name is used as the default title instead of the file stem (so `midi2xml ".../<target>/transcribed.mid"` and `xml2ly ".../<target>/structured.musicxml"` write into `.../<target>/` without `--title`). Piece-name and piece-directory resolution are unchanged.
+- `target` — bare piece name (looked up under `sheet/`), piece directory, or explicit input file path (a YouTube URL for `audio2midi`). If an explicit input file's parent directory is already a stage target work directory (it contains any `<stage>.report.json`, including legacy `midi2ly.report.json` directories), that directory is reused as the work directory and its name is used as the default title instead of the file stem (so `midi2xml ".../<target>/transcribed.mid"`, `sheet2xml ".../<target>/page.png"` and `xml2ly ".../<target>/structured.musicxml"` write into `.../<target>/` without `--title`). Piece-name and piece-directory resolution are unchanged.
 - `--title`, `-t` — title override (default: opaque target name, e.g. input file stem or reused target directory name).
 - `--select` — target name, stem, or 1-based index when multiple inputs are present.
 - `--env-file PATH` — path to a `.env` file. Default: `.env` discovered from the working directory. A missing explicitly specified `--env-file` is a hard error. Unknown keys in an env file warn on stderr and are ignored (so unrelated entries like `HF_TOKEN` do not break tooling); `HF_TOKEN` and `HUGGING_FACE_HUB_TOKEN` are allowlisted silently. Precedence: explicit CLI/programmatic arguments > already-set process environment > `.env` file values.
@@ -156,16 +171,27 @@ Turns a MIDI piano file into structured MusicXML, optionally cleaning it first. 
    - Pedal (CC64) and other performance controllers (other control changes, pitch wheel) from the selected piano track(s) are preserved through cleaning and reported (`pedal`, `preserved_controllers`). No pedal events are added or inferred in v1: if the raw MIDI has none, the report says so; pedal inference from harmony/barlines is a later iteration.
 2. **Structure** — MuseScore CLI (`mscore`) infers tempo/time signature, assigns hands across two staves, splits polyphonic voices, detects tuplets, and exports grand-staff MusicXML (`structured.musicxml`). The report records the MuseScore version and the exact external argv. `source_type` is recorded as `midi-structured`.
 
+### sheet2xml pipeline (1 stage)
+
+Turns a sheet-music PDF or page images into recognized MusicXML without MIDI. Outputs are `recognized_001.musicxml`, `recognized_002.musicxml`, ... (one per page), the merged `recognized.musicxml`, and `sheet2xml.report.json`.
+
+1. **Pages** — a PDF is rasterized at `--dpi` (default 300) via `pypdfium2` + `Pillow` from the optional `sheet` extra, imported lazily (if missing, the error names `uv sync --extra sheet`). Page images are passed as-is. Each page image is copied into a temporary directory under an ASCII filename (`image.<ext>`) because Windows OpenCV has trouble with non-ASCII paths; homr runs with cwd there.
+2. **OMR** — `homr` runs as an external subprocess per page via `uvx` (not a Python dependency; AGPL). Fixed argv: `uvx --no-config --default-index https://pypi.org/simple --python 3.12 --from "homr[cpu]" homr image.<ext>` (verified with homr 1.0.0 on Windows on 2027-01-01: base `homr` lacks onnxruntime, `homr[cpu]` installs CPU ONNX Runtime, `--python 3.12` matches homr's `>=3.11,<3.16` requirement, and `--no-config`/`--default-index` bypass local uv index config). Per-page `--timeout` defaults to 1800 s; a non-zero exit, timeout, or missing MusicXML aborts the stage with the exact argv and the last 2000 characters of stderr, never falling back to another engine. v1 is homr only: oemer is not installed in the `sheet` extra and there is no `--omr-backend` option.
+3. **Merge** — homr emits a single-part two-staff MusicXML with `<backup>` interleaving; the grand-staff split separates RH/LH before merging, measures are renumbered sequentially across pages, and a per-page staff measure-count mismatch is reported as a warning naming page and staff counts instead of drifting silently.
+4. **Validation (warnings, never fail stage)** — the report's top-level `warnings` list is a manual-correction worklist with measure numbers: per-measure beat-sum vs active time signature, broken tie chains, octave outliers vs staff, and cheap accidental sanity. Confidence scoring is not available through homr's supported CLI and is not fabricated; `statistics.confidence.available` is `false` with a note explaining the gap. No MIDI is produced by default and there is no `--prep` step in this phase.
+
 ### xml2ly pipeline (1 stage, two internal phases)
 
 Turns a MusicXML piano score into LilyPond (`<title>.ly`) plus `xml2ly.report.json`.
 
 1. **Chunk** — music21 segments the score into `chunks/` (MusicXML + per-chunk JSON) under the target work directory. Results are staged in temp sibling directories and swapped into place only after the whole stage succeeds.
-2. **Engrave** — a deterministic syntax engine translates each chunk into a fragment under `lilypond_chunks/` and merges them into template-conforming LilyPond notation (`<title>.ly`) with the same title/template/PianoStaff layout as the former `midi2ly` output.
+2. **Engrave** — a deterministic syntax engine translates each chunk into a fragment under `lilypond_chunks/` and merges them into template-conforming LilyPond notation (`<title>.ly`) with the same title/template/PianoStaff layout for both `midi2xml`'s `structured.musicxml` and `sheet2xml`'s `recognized.musicxml`.
+
+Converter behavior: the score tempo is emitted as `\tempo 4 = <bpm>`; mid-score key and time signature changes are emitted in the measure stream (including changes at a chunk boundary) rather than only the first measure being treated as global; single-staff MusicXML is rejected clearly instead of duplicating the part into both hands; scores with more than two staves/parts are rejected clearly instead of silently dropping extra staves.
 
 Chunking is **load-bearing for converter output**, not historical: the chunk MusicXML is re-notated through music21 (`makeNotation=True`) and translated per chunk. Converting `structured.musicxml` whole in one pass changes the LilyPond output (for the Baihu transcript golden, 13 of 63 lines differ: spurious empty voices/leading rests and misplaced clef changes), and a whole-score music21 re-export still differs from the chunked golden. Keeping chunking inside `xml2ly` preserves byte-identical `.ly` output from `midi2xml`'s `structured.musicxml`; `--chunk-seconds` controls the chunk size and the `chunks/`/`lilypond_chunks/` artifacts live with `xml2ly`.
 
-`xml2ly.report.json` records `source_type` from a sibling stage report whose recorded output hash matches the input MusicXML (`midi-structured` for `midi2xml` output; `unknown` otherwise).
+`xml2ly.report.json` records `source_type` from a sibling stage report whose recorded output hash matches the input MusicXML (`midi-structured` for `midi2xml` output, `sheet-omr` for `sheet2xml` output, otherwise `unknown`).
 
 ### ly2audio pipeline (1 stage)
 
@@ -182,6 +208,8 @@ Turns a LilyPond score and its MIDI export into an expressive solo piano **MP3**
 | [uv](https://docs.astral.sh/uv/) | Python environment & package management | `curl -LsSf https://astral.sh/uv/install.sh \| sh` or `./setup.sh` |
 | [MuseScore](https://musescore.org/) | MIDI -> MusicXML structuring (`midi2xml`) | `brew install --cask musescore` / `apt install musescore3` / set `MSCORE_BIN` |
 | [MuScriptor](https://huggingface.co/MuScriptor) / `uvx` | Audio -> MIDI transcription (`audio2midi`) | Run externally via `uvx` (nothing to install into this project); weights download on first use |
+| [homr](https://github.com/liebharc/homr) / `uvx` | Sheet image/PDF -> MusicXML OMR (`sheet2xml`) | Run externally via `uvx --from "homr[cpu]"` (fixed argv in the stage; nothing to install into this project); ONNX models download on first use |
+| `pypdfium2` + `Pillow` (optional `sheet` extra) | PDF page rasterization for `sheet2xml` (images need no extra) | `uv sync --extra sheet` |
 | [NVIDIA GPU](https://www.nvidia.com/) + CUDA-capable PyTorch | Fast `large` model transcription (`audio2midi`) | Windows: `uvx --torch-backend=cu128` is used by default (`MUSCRIPTOR_TORCH_BACKEND` overrides); Linux/macOS: unset, uvx's default wheel is used; MuScriptor picks CUDA automatically when available |
 | Hugging Face license + auth | Gated MuScriptor weights (`audio2midi`) | Accept the license at https://huggingface.co/MuScriptor/muscriptor-large (and `/small`, `/medium` as needed), then run `uvx hf auth login` or set `HF_TOKEN` |
 | [LilyPond](https://lilypond.org/) (optional) | Compile generated `.ly` -> PDF | `brew install lilypond` / `apt install lilypond` / Windows installer |
@@ -277,6 +305,33 @@ Options:
 
 Outputs go under `sheet/<name>/<target>/`: `structured.musicxml`, `midi2xml.report.json`, and `cleaned.mid` when cleaning ran.
 
+### sheet2xml
+
+Converts sheet-music PDF pages or page images to recognized MusicXML.
+
+```bash
+# PDF or grouped image page set in sheet/Water/
+uv run sheet2xml "Water"
+uv run sheet2xml ../sheet/Water/
+
+# explicit PDF (all pages) or explicit image (that image only)
+uv run sheet2xml ../sheet/Water/score.pdf
+uv run sheet2xml ../sheet/Water/page\ 1.png
+
+# select one of multiple PDFs/page sets non-interactively
+uv run sheet2xml "Water" --select 1
+```
+
+Options:
+
+- `--title`, `-t` — song title override (default: opaque target name, e.g. PDF/page-set stem or reused target directory name).
+- `--select` — target name, stem, or 1-based index when a piece has multiple PDFs or page sets.
+- `--dpi 300` — PDF rasterization resolution in DPI (images are passed as-is; default: 300).
+- `--timeout 1800` — per-page homr timeout in seconds (default: 1800).
+- `--env-file PATH` — path to custom `.env` file.
+
+Outputs go under `sheet/<name>/<target>/`: `recognized_001.musicxml` ... per page, merged `recognized.musicxml`, and `sheet2xml.report.json` (per-page hashes/counts/timings/argv, merged totals, homr version, validator warnings, `source_type: "sheet-omr"`).
+
 ### xml2ly
 
 Converts a MusicXML piano score to LilyPond. Input may be a piece name, piece directory, or explicit `.musicxml`/`.xml`/`.mxl` file.
@@ -289,6 +344,9 @@ uv run xml2ly ../sheet/My\ Song/
 # explicit MusicXML inside a stage target work directory reuses that directory
 # and derives the default title from the target name (not the file stem)
 uv run xml2ly ../sheet/白桦林/白桦林\ \(YouTube\ -Yrgmqms4pk\)/structured.musicxml
+
+# sheet-image route: recognized.musicxml from sheet2xml
+uv run xml2ly ../sheet/水晶/水晶\ \(EveryonePiano\ 313\)/recognized.musicxml
 
 # choose one of multiple MusicXML inputs non-interactively
 uv run xml2ly "My Song" --select 1
@@ -343,6 +401,17 @@ MuScriptor code is MIT licensed; its model weights are **CC BY-NC 4.0**, gated o
 
 Known transcription limitations: no velocity information (every note has the same velocity); no pedal track; audio is processed in 5-second chunks, so sustained notes crossing chunk boundaries can be split or re-attacked and durations can be shredded (mitigated by cleaning's merge threshold); same-pitch overlapping notes are merged by MuScriptor's tokenizer; output may contain multiple instrument tracks (default `--instruments acoustic_piano` restricts decoding to piano); beat/meter detection is best-effort and falls back to a placeholder 120 BPM with no time signature when no beats are found.
 
+### sheet-image route
+
+```bash
+uv run sheet2xml "Water"                              # -> recognized.musicxml + sheet2xml.report.json
+uv run xml2ly "../sheet/Water/<target>/recognized.musicxml"  # -> <title>.ly + xml2ly.report.json
+```
+
+`xml2ly.report.json` records `source_type: "sheet-omr"` when the sibling `sheet2xml.report.json` hash-matches `recognized.musicxml`. Sheet OMR is an alternative MusicXML producer; it never produces MIDI in this phase.
+
+**Known OMR limitations:** v1 has no scan cleanup/deskew (pages go directly to homr; Phase 3 `--prep`); validator warnings are heuristic manual-correction worklists, not automatic fixes; homr exposes no confidence score through its supported CLI, so none is reported; single-staff MusicXML and MusicXML with extra staves beyond the piano grand staff are rejected by `xml2ly` rather than guessed.
+
 ## Typical end-to-end flow
 
 Each stage is atomic and independently callable. A typical flow:
@@ -354,7 +423,7 @@ uv run xml2ly "../sheet/白桦林/<target>/structured.musicxml" # -> <title>.ly 
 uv run ly2audio "../sheet/白桦林/<target>/<title>.mid"      # only after compiling <title>.ly to MIDI
 ```
 
-The `midi2xml` run uses the raw `transcribed.mid` and its sibling `audio2midi.report.json`; changing a `midi2xml` option (for example `--merge-gap-ms`) needs `midi2xml` and then `xml2ly` re-run, while changing `xml2ly`'s `--chunk-seconds` only needs `xml2ly` re-run. `xml2ly.report.json` records `source_type: "midi-structured"` when the sibling `midi2xml.report.json` hash-matches `structured.musicxml`. A failed rerun leaves all previous artifacts and reports byte-identical and writes `*.failed.report.json`; the next success removes it.
+The `midi2xml` run uses the raw `transcribed.mid` and its sibling `audio2midi.report.json`; changing a `midi2xml` option (for example `--merge-gap-ms`) needs `midi2xml` and then `xml2ly` re-run, while changing `xml2ly`'s `--chunk-seconds` only needs `xml2ly` re-run. `xml2ly.report.json` records `source_type: "midi-structured"` when the sibling `midi2xml.report.json` hash-matches `structured.musicxml` (and `"sheet-omr"` for a `sheet2xml.report.json` hash-match on `recognized.musicxml`). A failed rerun leaves all previous artifacts and reports byte-identical and writes `*.failed.report.json`; the next success removes it.
 
 ## Layout
 
@@ -363,6 +432,7 @@ src/
 ├── pianocore/       # shared config, target selection, MusicXML / MusicXML->LilyPond core, atomic/report helpers
 ├── audio2midi/      # audio (or YouTube URL) -> raw MuScriptor MIDI
 ├── midi2xml/        # MIDI -> (optional cleaning) -> MuseScore -> structured.musicxml
+├── sheet2xml/       # PDF/page images -> homr OMR -> recognized MusicXML
 ├── xml2ly/          # MusicXML -> MusicXML chunks -> deterministic LilyPond
 └── ly2audio/        # LilyPond + MIDI -> expressive piano MP3
 salamander/          # Salamander grand piano samples (ly2audio)

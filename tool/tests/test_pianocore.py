@@ -231,6 +231,7 @@ def test_cli_help_groups_tuning_defaults_and_has_no_removed_options():
     from audio2midi.cli import build_parser as audio_parser
     from ly2audio.cli import build_parser as ly_parser
     from midi2xml.cli import build_parser as midi_parser
+    from sheet2xml.cli import build_parser as sheet_parser
     from xml2ly.cli import build_parser as xml_parser
 
     audio_help = audio_parser().format_help()
@@ -266,6 +267,22 @@ def test_cli_help_groups_tuning_defaults_and_has_no_removed_options():
         "--midi-ops",
     ):
         assert removed not in xml_help
+
+    sheet_help = sheet_parser().format_help()
+    assert "target options:" in sheet_help
+    assert "rasterization tuning:" in sheet_help
+    assert "OMR tuning:" in sheet_help
+    assert "environment and config:" in sheet_help
+    assert "default:" in sheet_help
+    assert "--dpi" in sheet_help and "--timeout" in sheet_help
+    for removed in (
+        "--steps",
+        "--resume",
+        "--chunk-seconds",
+        "--clean",
+        "--omr-backend",
+    ):
+        assert removed not in sheet_help
 
     ly_help = ly_parser().format_help()
     assert "target options:" in ly_help

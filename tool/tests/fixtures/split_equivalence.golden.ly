@@ -12,6 +12,7 @@
     \chords {
     }
     \new Staff {
+      \tempo 4 = 60
       \clef treble
       \key c \major
       \time 4/4

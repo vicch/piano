@@ -105,7 +105,7 @@ class LilyPondFormatter:
         current_time = time_sig
         current_key = key_sig
 
-        for idx, m in enumerate(staff.measures):
+        for m in staff.measures:
             time_change = None
             key_change = None
 
@@ -115,8 +115,7 @@ class LilyPondFormatter:
                     or m.time_signature.beat_type != current_time.beat_type
                 ):
                     current_time = m.time_signature
-                    if idx > 0:
-                        time_change = m.time_signature
+                    time_change = m.time_signature
 
             if m.key_signature is not None:
                 if current_key is None or (
@@ -124,8 +123,7 @@ class LilyPondFormatter:
                     or m.key_signature.mode != current_key.mode
                 ):
                     current_key = m.key_signature
-                    if idx > 0:
-                        key_change = m.key_signature
+                    key_change = m.key_signature
 
             m_str, current_clef = cls.format_measure(
                 m,

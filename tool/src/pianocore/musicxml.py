@@ -192,8 +192,9 @@ def load_grand_staff(musicxml_path: Path) -> tuple[stream.Part, stream.Part, int
     Source-agnostic: works for MuseScore output (midi2xml) and other MusicXML
     sources. A piano grand staff that music21 already splits into two Parts is
     used as-is; a single multi-staff part is first fanned out
-    by staff via ``split_grand_staff_xml``. Falls back to duplicating the sole
-    part only when there is genuinely one single-staff part.
+    by staff via ``split_grand_staff_xml``. Single-staff input and scores with
+    more than two staves are rejected clearly instead of duplicating the sole
+    part into both hands or silently dropping extra staves.
     """
     from music21 import converter
 
@@ -206,11 +207,19 @@ def load_grand_staff(musicxml_path: Path) -> tuple[stream.Part, stream.Part, int
     parts = list(score.parts)
     if not parts:
         raise ValueError(f"MusicXML has no parts: {musicxml_path}")
+    if len(parts) == 1:
+        raise ValueError(
+            "Single-staff MusicXML is not supported by xml2ly: expected a piano "
+            f"grand staff with two staves (got 1 part) in {musicxml_path}"
+        )
+    if len(parts) > 2:
+        raise ValueError(
+            f"MusicXML has {len(parts)} parts/staves; xml2ly supports a piano grand "
+            "staff with two staves only (extra staves are not supported): "
+            f"{musicxml_path}"
+        )
 
-    if len(parts) >= 2:
-        treble, bass = parts[0], parts[1]
-    else:
-        treble = bass = parts[0]
+    treble, bass = parts[0], parts[1]
 
     measure_count = max(
         len(list(treble.getElementsByClass("Measure"))),

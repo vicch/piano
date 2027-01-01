@@ -214,7 +214,7 @@ class AudioPaths:
                 f"Unsupported target file: {explicit_file.name} "
                 f"(audio2midi expects an audio file: "
                 f"{', '.join(sorted(AUDIO_EXTENSIONS))}; "
-                "use midi2ly for MIDI input)"
+                "use midi2xml for MIDI input)"
             )
 
         audio_files = find_audio_files(piece_dir)

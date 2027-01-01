@@ -24,6 +24,7 @@ def build_report(
     status: str = "ok",
     error: str | None = None,
     notes: list[str] | None = None,
+    warnings: list[str] | None = None,
     source_type: str | None = None,
 ) -> dict[str, Any]:
     report: dict[str, Any] = {
@@ -44,6 +45,8 @@ def build_report(
         report["error"] = error
     if notes:
         report["notes"] = notes
+    if warnings is not None:
+        report["warnings"] = warnings
     return report
 
 

@@ -17,7 +17,8 @@ def build_parser() -> argparse.ArgumentParser:
         description=(
             "audio2midi stage: convert solo-piano audio (or a YouTube URL) to raw "
             "MIDI via MuScriptor transcription. Output is transcribed.mid plus "
-            "audio2midi.report.json; run midi2ly for cleaning and LilyPond."
+            "audio2midi.report.json; run midi2xml for cleaning and structuring, "
+            "then xml2ly for LilyPond."
         ),
     )
     target = parser.add_argument_group("target options")

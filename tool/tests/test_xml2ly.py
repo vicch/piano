@@ -33,6 +33,94 @@ def _copy_fixture_xml(path: Path) -> Path:
     return path
 
 
+def _write_musicxml(path: Path, text: str) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+def _single_staff_musicxml() -> str:
+    return """<?xml version="1.0" encoding="UTF-8"?>
+<score-partwise version="4.0"><part-list>
+<score-part id="P1"><part-name>Piano</part-name></score-part></part-list>
+<part id="P1">
+  <measure number="1"><attributes><divisions>4</divisions><key><fifths>0</fifths></key>
+    <time><beats>4</beats><beat-type>4</beat-type></time>
+    <clef><sign>G</sign><line>2</line></clef></attributes>
+    <note><pitch><step>C</step><octave>5</octave></pitch><duration>16</duration><type>whole</type></note>
+  </measure>
+</part></score-partwise>"""
+
+
+def _three_staff_musicxml() -> str:
+    parts = []
+    clefs = {"P1": ("G", 2, 5), "P2": ("F", 4, 3), "P3": ("G", 2, 4)}
+    for pid, (sign, line, octave) in clefs.items():
+        parts.append(
+            f'<part id="{pid}">'
+            f'<measure number="1"><attributes><divisions>4</divisions>'
+            f'<key><fifths>0</fifths></key><time><beats>4</beats><beat-type>4</beat-type></time>'
+            f"<clef><sign>{sign}</sign><line>{line}</line></clef></attributes>"
+            f"<note><pitch><step>C</step><octave>{octave}</octave></pitch>"
+            f"<duration>16</duration><type>whole</type></note></measure></part>"
+        )
+    return (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<score-partwise version="4.0"><part-list>'
+        '<score-part id="P1"><part-name>Treble</part-name></score-part>'
+        '<score-part id="P2"><part-name>Bass</part-name></score-part>'
+        '<score-part id="P3"><part-name>Extra</part-name></score-part>'
+        "</part-list>" + "".join(parts) + "</score-partwise>"
+    )
+
+
+def _key_time_change_musicxml() -> str:
+    def part(pid: str, clef_sign: str, clef_line: int, treble_octave: int) -> str:
+        measures: list[str] = []
+        for index in range(1, 11):
+            attributes = ""
+            if index == 1:
+                attributes += (
+                    "<attributes><divisions>1</divisions><key><fifths>0</fifths></key>"
+                    "<time><beats>4</beats><beat-type>4</beat-type></time>"
+                    f"<clef><sign>{clef_sign}</sign><line>{clef_line}</line></clef>"
+                    "</attributes>"
+                    "<direction><direction-type><metronome><per-minute>60</per-minute>"
+                    "</metronome></direction-type>"
+                    '<sound tempo="60"/></direction>'
+                )
+            elif index == 3:
+                attributes += "<attributes><key><fifths>1</fifths></key></attributes>"
+            elif index == 9:
+                attributes += (
+                    "<attributes><time><beats>3</beats><beat-type>4</beat-type></time>"
+                    "</attributes>"
+                )
+            if index <= 8:
+                notes = (
+                    f"<note><pitch><step>C</step><octave>{treble_octave}</octave></pitch>"
+                    "<duration>4</duration><type>whole</type></note>"
+                )
+            else:
+                notes = (
+                    f"<note><pitch><step>D</step><octave>{treble_octave}</octave></pitch>"
+                    "<duration>1</duration><type>quarter</type></note>"
+                ) * 3
+            measures.append(f'<measure number="{index}">{attributes}{notes}</measure>')
+        return f'<part id="{pid}">' + "".join(measures) + "</part>"
+
+    return (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<score-partwise version="4.0"><part-list>'
+        '<score-part id="P1"><part-name>Treble</part-name></score-part>'
+        '<score-part id="P2"><part-name>Bass</part-name></score-part>'
+        "</part-list>"
+        + part("P1", "G", 2, 5)
+        + part("P2", "F", 4, 3)
+        + "</score-partwise>"
+    )
+
+
 def _mock_translate_all_chunks(chunks, config, lilypond_chunks_dir, output_path, **kwargs):
     output_path.parent.mkdir(parents=True, exist_ok=True)
     output_path.write_text(
@@ -531,3 +619,94 @@ def test_split_equivalence_fixture_golden(tmp_path, monkeypatch):
     assert xml_report["source_type"] == "midi-structured"
     assert xml_report["statistics"]["measures"] == 10
     assert xml_report["statistics"]["chunks"] == 2
+
+
+def test_xml2ly_emits_tempo_command(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    piece_dir = tmp_path / "sheet" / "Tempo"
+    piece_dir.mkdir(parents=True)
+    xml = _copy_fixture_xml(piece_dir / "score.musicxml")
+    paths, title = Xml2LyPaths.from_target(xml)
+    run_pipeline(paths, Config.load(), title=title)
+    text = (piece_dir / "score" / "score.ly").read_text(encoding="utf-8")
+    assert "\\tempo 4 = 60" in text
+
+
+def test_xml2ly_honors_mid_score_key_and_time_changes(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    piece_dir = tmp_path / "sheet" / "Modulations"
+    piece_dir.mkdir(parents=True)
+    xml = _write_musicxml(
+        piece_dir / "Modulations.musicxml", _key_time_change_musicxml()
+    )
+    paths, title = Xml2LyPaths.from_target(xml)
+    run_pipeline(paths, Config.load(chunk_seconds=20.0), title=title)
+    text = (piece_dir / "Modulations" / "Modulations.ly").read_text(encoding="utf-8")
+    assert "\\key c \\major" in text
+    assert "\\time 4/4" in text
+    assert text.count("\\key c \\major") == 2
+    assert text.count("\\key g \\major") == 2
+    assert text.count("\\time 4/4") == 2
+    assert text.count("\\time 3/4") == 2
+    # The changes belong to the measure stream, not the global header.
+    assert text.index("\\key g \\major") > text.index("\\time 4/4")
+    assert text.index("\\time 3/4") > text.index("\\key g \\major")
+
+
+def test_xml2ly_rejects_single_staff_input(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    piece_dir = tmp_path / "sheet" / "Single"
+    piece_dir.mkdir(parents=True)
+    xml = _write_musicxml(piece_dir / "Single.musicxml", _single_staff_musicxml())
+    paths, title = Xml2LyPaths.from_target(xml)
+    with pytest.raises(ValueError, match="Single-staff MusicXML is not supported"):
+        run_pipeline(paths, Config.load(), title=title)
+    assert not list((piece_dir / "Single").glob("*.ly"))
+    assert (piece_dir / "Single" / "xml2ly.failed.report.json").exists()
+
+
+def test_xml2ly_rejects_extra_staves(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    piece_dir = tmp_path / "sheet" / "Three"
+    piece_dir.mkdir(parents=True)
+    xml = _write_musicxml(piece_dir / "Three.musicxml", _three_staff_musicxml())
+    paths, title = Xml2LyPaths.from_target(xml)
+    with pytest.raises(ValueError, match="extra staves are not supported"):
+        run_pipeline(paths, Config.load(), title=title)
+
+
+def test_xml2ly_sheet_omr_source_type_and_same_template(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    piece = tmp_path / "sheet" / "Water"
+    target = piece / "Water (OMR)"
+    target.mkdir(parents=True)
+    xml = _copy_fixture_xml(target / "recognized.musicxml")
+    digest = hashlib.sha256(xml.read_bytes()).hexdigest()
+    report_payload = {
+        "stage": "sheet2xml",
+        "status": "ok",
+        "source_type": "sheet-omr",
+        "outputs": [
+            {
+                "path": str(xml.resolve()),
+                "sha256": digest,
+                "size": xml.stat().st_size,
+            }
+        ],
+    }
+    (target / "sheet2xml.report.json").write_text(
+        json.dumps(report_payload), encoding="utf-8"
+    )
+    assert detect_input_source_type(xml) == "sheet-omr"
+    paths, title = Xml2LyPaths.from_target(xml, title="Split Fixture")
+    run_pipeline(paths, Config.load(), title=title)
+    output = target / "Split Fixture.ly"
+    assert output.exists()
+    assert _normalize_ly(output.read_text(encoding="utf-8")) == _normalize_ly(
+        FIXTURE_GOLDEN.read_text(encoding="utf-8")
+    )
+    xml_report = json.loads(
+        (target / "xml2ly.report.json").read_text(encoding="utf-8")
+    )
+    assert xml_report["source_type"] == "sheet-omr"
+    assert xml_report["status"] == "ok"

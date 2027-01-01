@@ -256,3 +256,34 @@ def test_select_prompts_interactively_when_multiple_targets(tmp_path, monkeypatc
     assert "Select target [1-2]" in captured.err
     assert title == "v2"
     assert paths.source_midi.name == "v2.mid"
+
+
+def test_legacy_midi2ly_report_target_dir_still_reused(tmp_path, monkeypatch):
+    from sheet2xml.models import Sheet2XmlPaths
+
+    monkeypatch.chdir(tmp_path)
+    piece = tmp_path / "sheet" / "Legacy"
+    target = piece / "Legacy (Old Target)"
+    target.mkdir(parents=True)
+    (target / "midi2ly.report.json").write_text("{}", encoding="utf-8")
+    midi = target / "transcribed.mid"
+    midi.write_bytes(b"midi")
+    musicxml = target / "structured.musicxml"
+    musicxml.write_text("<score-partwise/>", encoding="utf-8")
+    image = target / "page.png"
+    image.write_bytes(b"image")
+
+    midi_paths, midi_title = MidiPaths.from_target(midi)
+    assert midi_title == "Legacy (Old Target)"
+    assert midi_paths.work_dir == target.resolve()
+    assert midi_paths.piece_dir == piece.resolve()
+
+    xml_paths, xml_title = Xml2LyPaths.from_target(musicxml)
+    assert xml_title == "Legacy (Old Target)"
+    assert xml_paths.work_dir == target.resolve()
+    assert xml_paths.output_path == target.resolve() / "Legacy (Old Target).ly"
+
+    sheet_paths, sheet_title = Sheet2XmlPaths.from_target(image)
+    assert sheet_title == "Legacy (Old Target)"
+    assert sheet_paths.work_dir == target.resolve()
+    assert sheet_paths.piece_dir == piece.resolve()

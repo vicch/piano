@@ -2,9 +2,10 @@
 
 One atomic stage: always downloads (for URL input) and transcribes from start
 to finish. Output is the raw transcription MIDI plus audio2midi.report.json;
-cleaning and structuring live in midi2ly. Previous good outputs are only
-replaced after the new transcription succeeds; a failed run writes
-audio2midi.failed.report.json and leaves previous artifacts intact.
+cleaning and structuring live in midi2xml, and LilyPond engraving lives in
+xml2ly. Previous good outputs are only replaced after the new transcription
+succeeds; a failed run writes audio2midi.failed.report.json and leaves
+previous artifacts intact.
 """
 
 from __future__ import annotations

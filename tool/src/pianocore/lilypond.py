@@ -11,6 +11,7 @@ from pianocore.converter import (
     ScoreConverter,
     convert_musicxml_to_lilypond,
 )
+from pianocore.converter.models import KeySignatureIR, TimeSignatureIR
 from pianocore.models import ChunkInfo
 
 
@@ -18,6 +19,8 @@ from pianocore.models import ChunkInfo
 class ChunkBody:
     treble: str
     bass: str
+    time_signature: TimeSignatureIR | None = None
+    key_signature: KeySignatureIR | None = None
 
 
 def _relative_template_include(output_path: Path) -> str:
@@ -52,21 +55,41 @@ def translate_chunk(
         default_key_signature=default_key_signature,
     )
 
+    initial_time = (
+        default_time_signature
+        if default_time_signature is not None
+        else score_ir.time_signature
+    )
+    initial_key = (
+        default_key_signature
+        if default_key_signature is not None
+        else score_ir.key_signature
+    )
+
     treble_str = ""
     bass_str = ""
     if len(score_ir.staves) >= 1:
         treble_str = LilyPondFormatter.format_staff(
             score_ir.staves[0],
-            time_sig=score_ir.time_signature,
-            key_sig=score_ir.key_signature,
+            time_sig=initial_time,
+            key_sig=initial_key,
             add_break=True,
         )
     if len(score_ir.staves) >= 2:
         bass_str = LilyPondFormatter.format_staff(
             score_ir.staves[1],
-            time_sig=score_ir.time_signature,
-            key_sig=score_ir.key_signature,
+            time_sig=initial_time,
+            key_sig=initial_key,
         )
+
+    final_time = initial_time
+    final_key = initial_key
+    if score_ir.staves:
+        for measure in score_ir.staves[0].measures:
+            if measure.time_signature is not None:
+                final_time = measure.time_signature
+            if measure.key_signature is not None:
+                final_key = measure.key_signature
 
     if output_path is not None:
         output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -78,7 +101,12 @@ def translate_chunk(
             encoding="utf-8",
         )
 
-    return ChunkBody(treble=treble_str, bass=bass_str)
+    return ChunkBody(
+        treble=treble_str,
+        bass=bass_str,
+        time_signature=final_time,
+        key_signature=final_key,
+    )
 
 
 def merge_lilypond_chunks(
@@ -114,7 +142,7 @@ def merge_lilypond_chunks(
         "    \\chords {\n"
         "    }\n"
         "    \\new Staff {\n"
-        # f"      \\tempo 4 = {tempo}\n"
+        f"      \\tempo 4 = {tempo}\n"
         "      \\clef treble\n"
         f"      \\key {key}\n"
         f"      \\time {time_sig}\n"
@@ -157,6 +185,8 @@ def translate_all_chunks(
     }
 
     bodies: list[ChunkBody] = []
+    running_time = score_first.time_signature
+    running_key = score_first.key_signature
     for chunk in chunks:
         chunk_out = (
             (lilypond_chunks_dir / f"chunk_{chunk.index:03d}.ly")
@@ -167,10 +197,14 @@ def translate_all_chunks(
             chunk,
             config,
             chunk_out,
-            default_time_signature=score_first.time_signature,
-            default_key_signature=score_first.key_signature,
+            default_time_signature=running_time,
+            default_key_signature=running_key,
         )
         bodies.append(body)
+        if body.time_signature is not None:
+            running_time = body.time_signature
+        if body.key_signature is not None:
+            running_key = body.key_signature
 
     resolved_out = output_path or (chunks[0].musicxml_path.parent / f"{title}.ly")
     include_path = _relative_template_include(resolved_out)

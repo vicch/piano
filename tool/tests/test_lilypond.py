@@ -46,6 +46,7 @@ def test_merge_lilypond_chunks_builds_score():
     assert "\\clef bass" in merged
     assert "Test Song" in merged
     assert "../template/base.ly" in merged
+    assert "\\tempo 4 = 96" in merged
     # final barline applied once per hand (treble + bass)
     assert merged.count('\\bar "|."') == 2
     assert "c'4 d'4 e'4 f'4" in merged

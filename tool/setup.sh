@@ -17,6 +17,8 @@ fi
 # Shared core + dev. midi2xml and xml2ly need no extra Python deps beyond the
 # core (midi2xml drives the external MuseScore CLI). audio2midi runs MuScriptor
 # externally via uvx; for YouTube URL downloads use: uv sync --extra audio
+# sheet2xml runs homr externally via uvx; for PDF page rasterization use:
+# uv sync --extra sheet
 uv sync --extra dev
 
 if [[ ! -f .env ]]; then
@@ -27,5 +29,5 @@ fi
 echo ""
 echo "Setup complete."
 echo "  1. Put input files in sheet/<Piece>/ (e.g. sheet/My Song/My Song.mid)"
-echo "  2. Run a stage, e.g.: uv run audio2midi \"My Song\", uv run midi2xml \"My Song\", uv run xml2ly \"My Song\", or uv run ly2audio \"My Song\""
+echo "  2. Run a stage, e.g.: uv run audio2midi \"My Song\", uv run midi2xml \"My Song\", uv run sheet2xml \"My Song\", uv run xml2ly \"My Song\", or uv run ly2audio \"My Song\""
 
